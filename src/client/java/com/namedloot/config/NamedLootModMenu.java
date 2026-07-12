@@ -8,19 +8,19 @@ import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.EditBox;
-import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
+import net.minecraft.network.chat.TextColor;
 import net.minecraft.ChatFormatting;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
-import com.namedloot.NamedLoot;
 import com.namedloot.NamedLootClient;
 import com.namedloot.WorldRenderEventHandler;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
 import java.util.ArrayList;
+import java.util.Map;
 
 import java.util.function.Consumer;
 
@@ -55,20 +55,100 @@ public class NamedLootModMenu implements ModMenuApi {
 
         private boolean needsInlineColorReference = false;
 
-        // private List<CheckboxWidget> checkboxes = new ArrayList<>();
+        // 0: Default, 1: Advanced, 2: Profiles
+        private int currentTab = 0;
 
-        private int currentTab = 0; // 0: Default, 1: Advanced
+        /** Key (in CONFIG.profiles) of the profile currently being edited in Default/Advanced tabs. */
+        private String editingProfileKey;
 
-        private final java.util.List<java.util.function.Consumer<GuiGraphicsExtractor>> deferredDraws = new java.util.ArrayList<>();
+        /** Text field for adding/renaming profiles in the Profiles tab. */
+        private EditBox profileNameField;
+        /** Text field for renaming a specific profile (one at a time). */
+        private EditBox renameField;
+        /** Profile key currently being renamed (null = none). */
+        private String renamingKey = null;
+
+        /** List of all condition types. "Has Enchantment" and "Enchant Level >="
+         *  are merged into "Has Enchantment (with Level)" which has two value fields. */
+        private static final String[] CONDITION_TYPES = {
+                "Contains",
+                "Count <", "Count >", "Count =",
+                "Has Enchantment (with Level)",
+                "Has Any Enchantment",
+                "Rarity Is",
+                "Item ID Is", "Item ID Contains"
+        };
 
         public NamedLootConfigScreen(Screen parent) {
             super(Component.translatable("text.namedloot.config"));
             this.parent = parent;
         }
 
+        /** Resolve which profile is being edited – defaults to active profile on first open. */
+        private String resolveEditingKey() {
+            if (editingProfileKey == null || !NamedLootClient.CONFIG.profiles.containsKey(editingProfileKey)) {
+                // Default to active profile's key
+                editingProfileKey = findKeyForProfile(NamedLootClient.activeProfile);
+                if (editingProfileKey == null) editingProfileKey = NamedLootConfig.DEFAULT_PROFILE_KEY;
+            }
+            return editingProfileKey;
+        }
+
+        private static String findKeyForProfile(NamedLootConfig.Profile p) {
+            if (p == null) return null;
+            for (Map.Entry<String, NamedLootConfig.Profile> e : NamedLootClient.CONFIG.profiles.entrySet()) {
+                if (e.getValue() == p) return e.getKey();
+            }
+            return null;
+        }
+
+        private NamedLootConfig.Profile getEditingProfile() {
+            return NamedLootClient.CONFIG.profiles.get(resolveEditingKey());
+        }
+
+        /** Saved scroll positions for list widgets, keyed by listId. Preserved across init() calls. */
+        private final java.util.Map<String, Double> savedListScrolls = new java.util.HashMap<>();
+
+        /** Tracks which condition lists are expanded (collapsible UI). Keyed by
+         *  "cond_{groupStartIndex}_{conditionIndex}". Preserved across init(). */
+        private final java.util.Map<String, Boolean> expandedConditions = new java.util.HashMap<>();
+
+        /**
+         * The listId of the list widget that the user last interacted with.
+         * Used to ensure arrow-key navigation only affects this list, not every
+         * list on the screen. We store the ID (not the widget reference) because
+         * the widget instance is replaced on every init() rebuild — but the ID
+         * survives, and we can look up the current widget by ID.
+         */
+        private String lastInteractedListId = null;
+
+        /**
+         * When non-null, the user is click-dragging the scrollbar of this list
+         * widget. We handle scrollbar drag MANUALLY in the screen's
+         * mouseClicked/mouseDragged/mouseReleased instead of relying on vanilla's
+         * ContainerWidget/ScrollableWidget dispatch chain (which proved
+         * unreliable in this screen due to the custom scissor area, custom
+         * mouseClicked intercepts, and init() rebuilds).
+         */
+        private net.minecraft.client.gui.components.AbstractSelectionList<?> draggedListScrollbar = null;
+        /** Mouse Y at the start of a scrollbar drag, used to calculate delta. */
+        private double scrollbarDragStartMouseY = 0;
+        /** Scroll position at the start of a scrollbar drag. */
+        private double scrollbarDragStartScrollY = 0;
+
         @Override
         protected void init() {
-            // Increased space below tabs
+            // BEFORE clearing children, save scroll positions of all list widgets
+            // so they can be restored after rebuild.
+            for (var child : this.children()) {
+                if (child instanceof ProfileSelectionListWidget pslw && pslw.getListId() != null) {
+                    savedListScrolls.put(pslw.getListId(), pslw.scrollAmount());
+                } else if (child instanceof ConditionSelectionListWidget cslw && cslw.getListId() != null) {
+                    savedListScrolls.put(cslw.getListId(), cslw.scrollAmount());
+                } else if (child instanceof ProfileManagementListWidget pmlw && pmlw.getListId() != null) {
+                    savedListScrolls.put(pmlw.getListId(), pmlw.scrollAmount());
+                }
+            }
 
             if (previousHeight != 0 && previousHeight != this.height) {
                 validateScrollOffset();
@@ -76,22 +156,126 @@ public class NamedLootModMenu implements ModMenuApi {
             previousHeight = this.height;
 
             this.clearWidgets();
-            deferredDraws.clear();
-
-            // Store tab buttons separately - don't add them as drawableChild yet
-            // We'll render them manually in render()
 
             if (currentTab == 0) {
                 renderDefaultTab();
-            } else {
+            } else if (currentTab == 1) {
                 renderAdvancedTab();
+            } else {
+                renderProfilesTab();
             }
 
             validateScrollOffset();
         }
 
+        /** Helper: set listId, restore saved scroll, and wire onInteract on a profile list widget. */
+        private void setupList(ProfileSelectionListWidget list, String id) {
+            list.setListId(id);
+            list.setScrollAmount(savedListScrolls.getOrDefault(id, 0.0));
+            list.setOnInteract(() -> this.lastInteractedListId = id);
+        }
+
+        /** Helper: set listId, restore saved scroll, and wire onInteract on a condition list widget. */
+        private void setupList(ConditionSelectionListWidget list, String id) {
+            list.setListId(id);
+            list.setScrollAmount(savedListScrolls.getOrDefault(id, 0.0));
+            list.setOnInteract(() -> this.lastInteractedListId = id);
+        }
+
+        /** Helper: set listId, restore saved scroll, and wire onInteract on a management list widget. */
+        private void setupList(ProfileManagementListWidget list, String id) {
+            list.setListId(id);
+            list.setScrollAmount(savedListScrolls.getOrDefault(id, 0.0));
+            list.setOnInteract(() -> this.lastInteractedListId = id);
+        }
+
+        /**
+         * Find the currently-rendered list widget whose listId matches
+         * {@link #lastInteractedListId}. Returns null if no match (e.g. the
+         * user hasn't interacted with any list yet, or the last-interacted
+         * list is on a different tab).
+         */
+        private net.minecraft.client.gui.components.AbstractSelectionList<?> findLastInteractedList() {
+            if (lastInteractedListId == null) return null;
+            for (var child : this.children()) {
+                if (child instanceof ProfileSelectionListWidget pslw
+                        && lastInteractedListId.equals(pslw.getListId())) {
+                    return pslw;
+                } else if (child instanceof ConditionSelectionListWidget cslw
+                        && lastInteractedListId.equals(cslw.getListId())) {
+                    return cslw;
+                } else if (child instanceof ProfileManagementListWidget pmlw
+                        && lastInteractedListId.equals(pmlw.getListId())) {
+                    return pmlw;
+                }
+            }
+            return null;
+        }
+
+        /**
+         * Check if (mouseX, mouseY) is on the scrollbar of the given list widget.
+         * The scrollbar is a 6px-wide strip at {@code publicScrollBarX()}
+         * within the widget's vertical bounds.
+         */
+        private boolean isOnListScrollbar(net.minecraft.client.gui.components.AbstractSelectionList<?> list,
+                                          double mouseX, double mouseY) {
+            if (list == null) return false;
+            int sbX;
+            if (list instanceof ProfileSelectionListWidget p) sbX = p.publicScrollBarX();
+            else if (list instanceof ConditionSelectionListWidget c) sbX = c.publicScrollBarX();
+            else if (list instanceof ProfileManagementListWidget m) sbX = m.publicScrollBarX();
+            else return false;
+            int sbXEnd = sbX + 6;
+            return mouseX >= sbX && mouseX <= sbXEnd
+                    && mouseY >= list.getY() && mouseY < list.getBottom();
+        }
+
+        /**
+         * Manually scroll a list widget based on mouse Y position during a
+         * scrollbar drag. This calculates the new scroll position proportionally
+         * based on where the mouse is within the scrollbar track.
+         */
+        private void manualScrollList(net.minecraft.client.gui.components.AbstractSelectionList<?> list,
+                                      double mouseY) {
+            // Use reflection-free approach: call protected methods via the widget
+            // We need getContentsHeightWithPadding, getMaxScrollY, etc.
+            // These are protected, but our list widget subclasses can expose them.
+            // For simplicity, we use the public getScrollY/setScrollY and
+            // calculate based on the known itemHeight.
+            int visibleHeight = list.getHeight();
+            int itemHeight = list instanceof ProfileSelectionListWidget ? 18
+                    : list instanceof ConditionSelectionListWidget ? 18
+                    : list instanceof ProfileManagementListWidget ? 24
+                    : 18;
+            int entryCount = list.children().size();
+            int contentHeight = entryCount * itemHeight + 10; // +10 padding (vanilla)
+            int maxScroll = Math.max(0, contentHeight - visibleHeight);
+            if (maxScroll <= 0) return;
+
+            int thumbHeight = Math.max(
+                    (int)((double)visibleHeight / contentHeight * visibleHeight), 32);
+            int trackHeight = visibleHeight - thumbHeight;
+            if (trackHeight <= 0) return;
+
+            // Mouse position relative to the track (center the thumb on mouse)
+            double relativeY = mouseY - list.getY() - thumbHeight / 2.0;
+            relativeY = Math.max(0, Math.min(trackHeight, relativeY));
+
+            double newScroll = (relativeY / trackHeight) * maxScroll;
+            list.setScrollAmount(newScroll);
+        }
+
+        // ==================================================================
+        //                              DEFAULT TAB
+        // ==================================================================
         private void renderDefaultTab() {
             int yPos = 80 + scrollOffset;
+
+            // Profile selector at top of tab
+            yPos = renderProfileSelector(yPos);
+            yPos += 6;
+
+            NamedLootConfig.Profile profile = getEditingProfile();
 
             // ==========================================================
             // GENERAL SECTION
@@ -102,8 +286,8 @@ public class NamedLootModMenu implements ModMenuApi {
             // Global Enable/Disable Toggle
             addCheckbox(
                     "options.namedloot.mod_enabled",
-                    NamedLootClient.CONFIG.enabled,
-                    (checkbox) -> NamedLootClient.CONFIG.enabled = checkbox,
+                    profile.enabled,
+                    (checkbox) -> profile.enabled = checkbox,
                     this.width / 2 - 100, yPos, 200,
                     "options.namedloot.tooltip.mod_enabled"
             );
@@ -111,26 +295,25 @@ public class NamedLootModMenu implements ModMenuApi {
 
             // Vertical Offset Slider
             AbstractSliderButton verticalOffsetSlider = new AbstractSliderButton(this.width / 2 - 100, yPos, 200, 20,
-                    Component.translatable("options.namedloot.vertical_offset", NamedLootClient.CONFIG.verticalOffset),
-                    NamedLootClient.CONFIG.verticalOffset / 2.0F) {
+                    Component.translatable("options.namedloot.vertical_offset", profile.verticalOffset),
+                    profile.verticalOffset / 2.0F) {
                 @Override
                 protected void updateMessage() {
                     this.setMessage(Component.translatable("options.namedloot.vertical_offset",
-                            String.format("%.2f", NamedLootClient.CONFIG.verticalOffset)));
+                            String.format("%.2f", profile.verticalOffset)));
                 }
 
                 @Override
                 protected void applyValue() {
-                    NamedLootClient.CONFIG.verticalOffset = (float) (this.value * 2.0F);
+                    profile.verticalOffset = (float) (this.value * 2.0F);
                     this.updateMessage();
                 }
             };
             this.addRenderableWidget(verticalOffsetSlider);
 
-            // Reset vertical offset button
             this.addRenderableWidget(Button.builder(
                             Component.translatable("options.namedloot.reset"), button -> {
-                                NamedLootClient.CONFIG.verticalOffset = 0.5F;
+                                profile.verticalOffset = 0.5F;
                                 this.init();
                             }).pos(this.width / 2 + 105, yPos).size(40, 20)
                     .tooltip(Tooltip.create(Component.translatable("options.namedloot.tooltip.reset_format")))
@@ -140,31 +323,30 @@ public class NamedLootModMenu implements ModMenuApi {
             // Display Distance Slider
             AbstractSliderButton distanceSlider = new AbstractSliderButton(this.width / 2 - 100, yPos, 200, 20,
                     Component.translatable("options.namedloot.display_distance",
-                            NamedLootClient.CONFIG.displayDistance == 0 ? "∞" :
-                                    String.format("%.1f", NamedLootClient.CONFIG.displayDistance)),
-                    NamedLootClient.CONFIG.displayDistance / 64.0F) {
+                            profile.displayDistance == 0 ? "∞" :
+                                    String.format("%.1f", profile.displayDistance)),
+                    profile.displayDistance / 64.0F) {
                 @Override
                 protected void updateMessage() {
                     this.setMessage(Component.translatable("options.namedloot.display_distance",
-                            NamedLootClient.CONFIG.displayDistance == 0 ? "∞" :
-                                    String.format("%.1f", NamedLootClient.CONFIG.displayDistance)));
+                            profile.displayDistance == 0 ? "∞" :
+                                    String.format("%.1f", profile.displayDistance)));
                 }
 
                 @Override
                 protected void applyValue() {
-                    NamedLootClient.CONFIG.displayDistance = (float) (this.value * 64.0F);
-                    if (NamedLootClient.CONFIG.displayDistance < 0.5F) {
-                        NamedLootClient.CONFIG.displayDistance = 0.0F;
+                    profile.displayDistance = (float) (this.value * 64.0F);
+                    if (profile.displayDistance < 0.5F) {
+                        profile.displayDistance = 0.0F;
                     }
                     this.updateMessage();
                 }
             };
             this.addRenderableWidget(distanceSlider);
 
-            // Reset distance button
             this.addRenderableWidget(Button.builder(
                             Component.translatable("options.namedloot.reset"), button -> {
-                                NamedLootClient.CONFIG.displayDistance = 0.0F;
+                                profile.displayDistance = 0.0F;
                                 this.init();
                             }).pos(this.width / 2 + 105, yPos).size(40, 20)
                     .tooltip(Tooltip.create(Component.translatable("options.namedloot.tooltip.reset_format")))
@@ -177,11 +359,10 @@ public class NamedLootModMenu implements ModMenuApi {
             drawSectionHeader(yPos, "options.namedloot.section.display");
             yPos += 20;
 
-            // Replace button toggles with checkboxes
             addCheckbox(
                     "options.namedloot.override_colors",
-                    NamedLootClient.CONFIG.overrideItemColors,
-                    (checkbox) -> NamedLootClient.CONFIG.overrideItemColors = checkbox,
+                    profile.overrideItemColors,
+                    (checkbox) -> profile.overrideItemColors = checkbox,
                     this.width / 2 - 100, yPos, 200,
                     null
             );
@@ -189,22 +370,21 @@ public class NamedLootModMenu implements ModMenuApi {
 
             addCheckbox(
                     "options.namedloot.show_details",
-                    NamedLootClient.CONFIG.showDetails,
+                    profile.showDetails,
                     (checkbox) -> {
-                        NamedLootClient.CONFIG.showDetails = checkbox;
-                        this.init(); // Reinitialize to show/hide the sub-option
+                        profile.showDetails = checkbox;
+                        this.init();
                     },
                     this.width / 2 - 100, yPos, 200,
                     null
             );
             yPos += 24;
 
-            // Show details on hover sub-option (only shown if showDetails is enabled)
-            if (NamedLootClient.CONFIG.showDetails) {
+            if (profile.showDetails) {
                 addCheckbox(
                         "options.namedloot.show_details_on_hover",
-                        NamedLootClient.CONFIG.showDetailsOnlyOnHover,
-                        (checkbox) -> NamedLootClient.CONFIG.showDetailsOnlyOnHover = checkbox,
+                        profile.showDetailsOnlyOnHover,
+                        (checkbox) -> profile.showDetailsOnlyOnHover = checkbox,
                         this.width / 2 - 80, yPos, 160,
                         null
                 );
@@ -213,10 +393,10 @@ public class NamedLootModMenu implements ModMenuApi {
 
             addCheckbox(
                     "options.namedloot.show_name_on_hover",
-                    NamedLootClient.CONFIG.showNameOnHover,
+                    profile.showNameOnHover,
                     (checkbox) -> {
-                        NamedLootClient.CONFIG.showNameOnHover = checkbox;
-                        this.init(); // Refresh to show/hide sub-option
+                        profile.showNameOnHover = checkbox;
+                        this.init();
                     },
                     this.width / 2 - 100, yPos, 200,
                     null
@@ -225,8 +405,8 @@ public class NamedLootModMenu implements ModMenuApi {
 
             addCheckbox(
                     "options.namedloot.see_through",
-                    NamedLootClient.CONFIG.useSeeThrough,
-                    (checkbox) -> NamedLootClient.CONFIG.useSeeThrough = checkbox,
+                    profile.useSeeThrough,
+                    (checkbox) -> profile.useSeeThrough = checkbox,
                     this.width / 2 - 100, yPos, 200,
                     null
             );
@@ -234,9 +414,9 @@ public class NamedLootModMenu implements ModMenuApi {
 
             addCheckbox(
                     "options.namedloot.background_color",
-                    NamedLootClient.CONFIG.useBackgroundColor,
+                    profile.useBackgroundColor,
                     (checkbox) -> {
-                        NamedLootClient.CONFIG.useBackgroundColor = checkbox;
+                        profile.useBackgroundColor = checkbox;
                         this.init();
                     },
                     this.width / 2 - 100, yPos, 200,
@@ -244,12 +424,10 @@ public class NamedLootModMenu implements ModMenuApi {
             );
             yPos += 24;
 
-            // Background color slider (only shown if background color is enabled)
-            if (NamedLootClient.CONFIG.useBackgroundColor) {
-                // Item name background opacity slider
+            if (profile.useBackgroundColor) {
                 int labelSliderBackgroundOpacityY = yPos;
-                float opacity = ((NamedLootClient.CONFIG.backgroundColor >>> 24) & 0xFF) / 255.0F;
-                deferredDraws.add(context -> context.text(this.font,
+                float opacity = ((profile.backgroundColor >>> 24) & 0xFF) / 255.0F;
+                this.addRenderableOnly((context, mouseX, mouseY, delta) -> context.text(this.font,
                         Component.translatable("options.namedloot.item_background_opacity"),
                         this.width / 2 - 100, labelSliderBackgroundOpacityY, 0xFFFFFFFF));
                 yPos += 16;
@@ -266,37 +444,34 @@ public class NamedLootModMenu implements ModMenuApi {
                     @Override
                     protected void applyValue() {
                         int alpha = (int)(this.value * 255) & 0xFF;
-                        NamedLootClient.CONFIG.backgroundColor = (alpha << 24) |
-                                (NamedLootClient.CONFIG.backgroundColor & 0x00FFFFFF);
+                        profile.backgroundColor = (alpha << 24) |
+                                (profile.backgroundColor & 0x00FFFFFF);
                         this.updateMessage();
                     }
                 };
                 this.addRenderableWidget(bgOpacitySlider);
                 yPos += 26;
 
-                // Detail background type options as radio-style buttons
                 int detailBackgroundTypeYPos = yPos;
-                deferredDraws.add(context -> context.text(this.font,
+                this.addRenderableOnly((context, mouseX, mouseY, delta) -> context.text(this.font,
                         Component.translatable("options.namedloot.detail_background_type"),
                         this.width / 2 - 100, detailBackgroundTypeYPos, 0xFFFFFFFF));
                 yPos += 16;
 
-                // Two buttons side by side that act like radio buttons
                 Button boxButton = Button.builder(
-                        Component.literal("Box"), button -> {
-                            NamedLootClient.CONFIG.useDetailBackgroundBox = true;
+                        Component.literal("AABB"), button -> {
+                            profile.useDetailBackgroundBox = true;
                             this.init();
                         }).pos(this.width / 2 - 100, yPos).size(95, 20).build();
 
                 Button inlineButton = Button.builder(
                         Component.literal("Inline"), button -> {
-                            NamedLootClient.CONFIG.useDetailBackgroundBox = false;
+                            profile.useDetailBackgroundBox = false;
                             this.init();
                         }).pos(this.width / 2 + 5, yPos).size(95, 20).build();
 
-                // Visually highlight the selected option
-                if (NamedLootClient.CONFIG.useDetailBackgroundBox) {
-                    boxButton.active = false; // Disable the selected button
+                if (profile.useDetailBackgroundBox) {
+                    boxButton.active = false;
                 } else {
                     inlineButton.active = false;
                 }
@@ -305,10 +480,9 @@ public class NamedLootModMenu implements ModMenuApi {
                 this.addRenderableWidget(inlineButton);
                 yPos += 26;
 
-                // Detail background opacity slider
                 int labelSliderDetailBackgroundOpacityY = yPos;
-                float detailOpacity = ((NamedLootClient.CONFIG.detailBackgroundColor >>> 24) & 0xFF) / 255.0F;
-                deferredDraws.add(context -> context.text(this.font,
+                float detailOpacity = ((profile.detailBackgroundColor >>> 24) & 0xFF) / 255.0F;
+                this.addRenderableOnly((context, mouseX, mouseY, delta) -> context.text(this.font,
                         Component.translatable("options.namedloot.detail_background_opacity"),
                         this.width / 2 - 100, labelSliderDetailBackgroundOpacityY, 0xFFFFFFFF));
                 yPos += 16;
@@ -325,8 +499,8 @@ public class NamedLootModMenu implements ModMenuApi {
                     @Override
                     protected void applyValue() {
                         int alpha = (int)(this.value * 255) & 0xFF;
-                        NamedLootClient.CONFIG.detailBackgroundColor = (alpha << 24) |
-                                (NamedLootClient.CONFIG.detailBackgroundColor & 0x00FFFFFF);
+                        profile.detailBackgroundColor = (alpha << 24) |
+                                (profile.detailBackgroundColor & 0x00FFFFFF);
                         this.updateMessage();
                     }
                 };
@@ -341,203 +515,134 @@ public class NamedLootModMenu implements ModMenuApi {
             drawSectionHeader(yPos, "options.namedloot.section.formatting");
             yPos += 20;
 
-            // Manual formatting toggle with a more descriptive label
             this.addRenderableWidget(Button.builder(
                     Component.translatable("options.namedloot.manual_formatting",
-                            NamedLootClient.CONFIG.useManualFormatting ? "ON" : "OFF"), button -> {
-                        // If manual formatting is active, save the manual value and restore the automatic value
-                        if (NamedLootClient.CONFIG.useManualFormatting) {
-                            NamedLootClient.CONFIG.manualTextFormat = NamedLootClient.CONFIG.textFormat;
-                            NamedLootClient.CONFIG.textFormat = NamedLootClient.CONFIG.automaticTextFormat;
+                            profile.useManualFormatting ? "ON" : "OFF"), button -> {
+                        if (profile.useManualFormatting) {
+                            profile.manualTextFormat = profile.textFormat;
+                            profile.textFormat = profile.automaticTextFormat;
                         } else {
-                            // If manual formatting is not active, save the automatic value and restore the manual value
-                            NamedLootClient.CONFIG.automaticTextFormat = NamedLootClient.CONFIG.textFormat;
-                            NamedLootClient.CONFIG.textFormat = NamedLootClient.CONFIG.manualTextFormat;
+                            profile.automaticTextFormat = profile.textFormat;
+                            profile.textFormat = profile.manualTextFormat;
                         }
-                        NamedLootClient.CONFIG.useManualFormatting = !NamedLootClient.CONFIG.useManualFormatting;
+                        profile.useManualFormatting = !profile.useManualFormatting;
                         button.setMessage(Component.translatable("options.namedloot.manual_formatting",
-                                NamedLootClient.CONFIG.useManualFormatting ? "ON" : "OFF"));
+                                profile.useManualFormatting ? "ON" : "OFF"));
                         this.init();
                     }).pos(this.width / 2 - 100, yPos).size(200, 20).build());
             yPos += 26;
 
-            // Fix the text format label and field positioning
             this.textFormatLabelYPos = yPos;
-            deferredDraws.add(context -> context.text(this.font,
+            this.addRenderableOnly((context, mouseX, mouseY, delta) -> context.text(this.font,
                     Component.translatable("options.namedloot.text_format"),
                     this.width / 2 - 100, textFormatLabelYPos, 0xFFFFFFFF));
             yPos += 15;
 
-            // Format description if manual formatting is enabled
             this.formatDescriptionYPos = yPos;
-            if (NamedLootClient.CONFIG.useManualFormatting) {
-                deferredDraws.add(context -> context.text(this.font,
+            if (profile.useManualFormatting) {
+                this.addRenderableOnly((context, mouseX, mouseY, delta) -> context.text(this.font,
                         Component.translatable("options.namedloot.format_description").withStyle(ChatFormatting.GRAY),
                         this.width / 2 - 100, formatDescriptionYPos, 0xFFFFFFFF));
             }
 
             yPos += 36;
 
-            // Text Format Field
             formatField = new EditBox(this.font, this.width / 2 - 100, yPos,
                     200, 20, Component.literal(""));
-            formatField.setMaxLength(100);
-            formatField.setValue(NamedLootClient.CONFIG.textFormat);
-            formatField.setResponder(text -> NamedLootClient.CONFIG.textFormat = text);
+            formatField.setMaxLength(200);
+            formatField.setValue(profile.textFormat);
+            formatField.setResponder(text -> profile.textFormat = text);
             this.addRenderableWidget(formatField);
 
-            // Reset format button
             this.addRenderableWidget(Button.builder(
                             Component.translatable("options.namedloot.reset"), button -> {
-                                NamedLootClient.CONFIG.textFormat = "{name} x{count}";
+                                profile.textFormat = "{name} x{count}";
                                 formatField.setValue("{name} x{count}");
                             }).pos(this.width / 2 + 105, yPos).size(40, 20)
                     .tooltip(Tooltip.create(Component.translatable("options.namedloot.tooltip.reset_format")))
                     .build());
             yPos += 30;
 
-            // If manual formatting is enabled, we show the color code reference
-            if (NamedLootClient.CONFIG.useManualFormatting) {
-                deferredDraws.add(context -> {
-                    // Draw color code reference
+            if (profile.useManualFormatting) {
+                this.addRenderableOnly((context, mouseX, mouseY, delta) -> {
                     renderColorCodeReference(context);
                 });
-
-                yPos += 170; // Add space for all the color codes
+                yPos += 170;
             } else {
-                // ==========================================================
-                // NAME COLOR SECTION (only if not using manual formatting)
-                // ==========================================================
                 yPos += 15;
 
                 this.nameColorLabelYPos = yPos;
-                deferredDraws.add(context -> context.text(this.font,
+                this.addRenderableOnly((context, mouseX, mouseY, delta) -> context.text(this.font,
                         Component.translatable("options.namedloot.name_color"),
                         this.width / 2 - 100, nameColorLabelYPos, 0xFFFFFFFF));
                 yPos += 16;
 
-                // Name style options as checkboxes
-                addCheckbox(
-                        "options.namedloot.name_bold",
-                        NamedLootClient.CONFIG.nameBold,
-                        (checkbox) -> NamedLootClient.CONFIG.nameBold = checkbox,
-                        this.width / 2 - 100, yPos, 95,
-                        null
-                );
-
-                addCheckbox(
-                        "options.namedloot.name_italic",
-                        NamedLootClient.CONFIG.nameItalic,
-                        (checkbox) -> NamedLootClient.CONFIG.nameItalic = checkbox,
-                        this.width / 2 + 5, yPos, 95,
-                        null
-                );
+                addCheckbox("options.namedloot.name_bold", profile.nameBold,
+                        (v) -> profile.nameBold = v, this.width / 2 - 100, yPos, 95, null);
+                addCheckbox("options.namedloot.name_italic", profile.nameItalic,
+                        (v) -> profile.nameItalic = v, this.width / 2 + 5, yPos, 95, null);
                 yPos += 24;
-
-                addCheckbox(
-                        "options.namedloot.name_underline",
-                        NamedLootClient.CONFIG.nameUnderline,
-                        (checkbox) -> NamedLootClient.CONFIG.nameUnderline = checkbox,
-                        this.width / 2 - 100, yPos, 95,
-                        null
-                );
-
-                addCheckbox(
-                        "options.namedloot.name_strikethrough",
-                        NamedLootClient.CONFIG.nameStrikethrough,
-                        (checkbox) -> NamedLootClient.CONFIG.nameStrikethrough = checkbox,
-                        this.width / 2 + 5, yPos, 95,
-                        null
-                );
+                addCheckbox("options.namedloot.name_underline", profile.nameUnderline,
+                        (v) -> profile.nameUnderline = v, this.width / 2 - 100, yPos, 95, null);
+                addCheckbox("options.namedloot.name_strikethrough", profile.nameStrikethrough,
+                        (v) -> profile.nameStrikethrough = v, this.width / 2 + 5, yPos, 95, null);
                 yPos += 26;
 
-                // Name Color Sliders
-                this.addNameColorSlider(yPos, "red", NamedLootClient.CONFIG.nameRed);
+                this.addNameColorSlider(yPos, "red", profile.nameRed, profile);
                 yPos += 26;
-                this.addNameColorSlider(yPos, "green", NamedLootClient.CONFIG.nameGreen);
+                this.addNameColorSlider(yPos, "green", profile.nameGreen, profile);
                 yPos += 26;
-                this.addNameColorSlider(yPos, "blue", NamedLootClient.CONFIG.nameBlue);
+                this.addNameColorSlider(yPos, "blue", profile.nameBlue, profile);
                 yPos += 26;
 
-                // Reset name color button
                 this.addRenderableWidget(Button.builder(
                                 Component.translatable("options.namedloot.reset_colors"), button -> {
-                                    NamedLootClient.CONFIG.nameRed = 1.0F;
-                                    NamedLootClient.CONFIG.nameGreen = 1.0F;
-                                    NamedLootClient.CONFIG.nameBlue = 1.0F;
-                                    NamedLootClient.CONFIG.nameBold = false;
-                                    NamedLootClient.CONFIG.nameItalic = false;
-                                    NamedLootClient.CONFIG.nameUnderline = false;
-                                    NamedLootClient.CONFIG.nameStrikethrough = false;
+                                    profile.nameRed = 1.0F;
+                                    profile.nameGreen = 1.0F;
+                                    profile.nameBlue = 1.0F;
+                                    profile.nameBold = false;
+                                    profile.nameItalic = false;
+                                    profile.nameUnderline = false;
+                                    profile.nameStrikethrough = false;
                                     this.init();
                                 }).pos(this.width / 2 - 50, yPos).size(100, 20)
                         .tooltip(Tooltip.create(Component.translatable("options.namedloot.tooltip.reset_format")))
                         .build());
                 yPos += 30;
 
-                // ==========================================================
-                // COUNT COLOR SECTION (only if not using manual formatting)
-                // ==========================================================
-
                 this.countColorLabelYPos = yPos;
-                deferredDraws.add(context -> context.text(this.font,
+                this.addRenderableOnly((context, mouseX, mouseY, delta) -> context.text(this.font,
                         Component.translatable("options.namedloot.count_color"),
                         this.width / 2 - 100, countColorLabelYPos, 0xFFFFFFFF));
                 yPos += 16;
 
-                // Count style options as checkboxes
-                addCheckbox(
-                        "options.namedloot.count_bold",
-                        NamedLootClient.CONFIG.countBold,
-                        (checkbox) -> NamedLootClient.CONFIG.countBold = checkbox,
-                        this.width / 2 - 100, yPos, 95,
-                        null
-                );
-
-                addCheckbox(
-                        "options.namedloot.count_italic",
-                        NamedLootClient.CONFIG.countItalic,
-                        (checkbox) -> NamedLootClient.CONFIG.countItalic = checkbox,
-                        this.width / 2 + 5, yPos, 95,
-                        null
-                );
+                addCheckbox("options.namedloot.count_bold", profile.countBold,
+                        (v) -> profile.countBold = v, this.width / 2 - 100, yPos, 95, null);
+                addCheckbox("options.namedloot.count_italic", profile.countItalic,
+                        (v) -> profile.countItalic = v, this.width / 2 + 5, yPos, 95, null);
                 yPos += 24;
-
-                addCheckbox(
-                        "options.namedloot.count_underline",
-                        NamedLootClient.CONFIG.countUnderline,
-                        (checkbox) -> NamedLootClient.CONFIG.countUnderline = checkbox,
-                        this.width / 2 - 100, yPos, 95,
-                        null
-                );
-
-                addCheckbox(
-                        "options.namedloot.count_strikethrough",
-                        NamedLootClient.CONFIG.countStrikethrough,
-                        (checkbox) -> NamedLootClient.CONFIG.countStrikethrough = checkbox,
-                        this.width / 2 + 5, yPos, 95,
-                        null
-                );
+                addCheckbox("options.namedloot.count_underline", profile.countUnderline,
+                        (v) -> profile.countUnderline = v, this.width / 2 - 100, yPos, 95, null);
+                addCheckbox("options.namedloot.count_strikethrough", profile.countStrikethrough,
+                        (v) -> profile.countStrikethrough = v, this.width / 2 + 5, yPos, 95, null);
                 yPos += 26;
 
-                // Count Color Sliders
-                this.addCountColorSlider(yPos, "red", NamedLootClient.CONFIG.countRed);
+                this.addCountColorSlider(yPos, "red", profile.countRed, profile);
                 yPos += 26;
-                this.addCountColorSlider(yPos, "green", NamedLootClient.CONFIG.countGreen);
+                this.addCountColorSlider(yPos, "green", profile.countGreen, profile);
                 yPos += 26;
-                this.addCountColorSlider(yPos, "blue", NamedLootClient.CONFIG.countBlue);
+                this.addCountColorSlider(yPos, "blue", profile.countBlue, profile);
                 yPos += 26;
 
-                // Reset count color button
                 this.addRenderableWidget(Button.builder(
                                 Component.translatable("options.namedloot.reset_colors"), button -> {
-                                    NamedLootClient.CONFIG.countRed = 1.0F;
-                                    NamedLootClient.CONFIG.countGreen = 1.0F;
-                                    NamedLootClient.CONFIG.countBlue = 1.0F;
-                                    NamedLootClient.CONFIG.countBold = false;
-                                    NamedLootClient.CONFIG.countItalic = false;
-                                    NamedLootClient.CONFIG.countUnderline = false;
-                                    NamedLootClient.CONFIG.countStrikethrough = false;
+                                    profile.countRed = 1.0F;
+                                    profile.countGreen = 1.0F;
+                                    profile.countBlue = 1.0F;
+                                    profile.countBold = false;
+                                    profile.countItalic = false;
+                                    profile.countUnderline = false;
+                                    profile.countStrikethrough = false;
                                     this.init();
                                 }).pos(this.width / 2 - 50, yPos).size(100, 20)
                         .tooltip(Tooltip.create(Component.translatable("options.namedloot.tooltip.reset_format")))
@@ -545,47 +650,50 @@ public class NamedLootModMenu implements ModMenuApi {
                 yPos += 30;
             }
 
-            // Save and close button with clearer text
             this.addRenderableWidget(Button.builder(
                     Component.translatable("options.namedloot.save_and_close"), button -> {
-                        // Save config and return to previous screen
                         NamedLootClient.saveConfig();
+                        NamedLootClient.refreshActiveProfile();
+                        assert this.minecraft != null;
                         this.minecraft.gui.setScreen(this.parent);
                     }).pos(this.width / 2 - 100, yPos).size(200, 20).build());
             yPos += 20;
 
-            // Set initial focus to text field
             this.setInitialFocus(formatField);
 
-            // Calculate final content height based on actual rendered positions
             int finalYPos = yPos;
             this.contentHeight = finalYPos - (80 + scrollOffset);
         }
 
+        // ==================================================================
+        //                             ADVANCED TAB
+        // ==================================================================
         private void renderAdvancedTab() {
             int yPos = 80 + scrollOffset;
 
-            // ==========================================================
-            // ADVANCED RULES SECTION
-            // ==========================================================
+            // Profile selector at top
+            yPos = renderProfileSelector(yPos);
+            yPos += 6;
+
+            NamedLootConfig.Profile profile = getEditingProfile();
+
             drawSectionHeader(yPos, "options.namedloot.section.advanced_rules");
             yPos += 20;
 
-            // Add Rules Button (adds a new rule group)
+            // Add Rules Button
             this.addRenderableWidget(Button.builder(
                             Component.translatable("options.namedloot.add_rules"), button -> {
-                                NamedLootClient.CONFIG.advancedRules.add(new NamedLootConfig.AdvancedRule());
+                                profile.advancedRules.add(new NamedLootConfig.AdvancedRule());
                                 this.init();
                             }).pos(this.width / 2 - 50, yPos).size(100, 20)
                     .tooltip(Tooltip.create(Component.translatable("options.namedloot.add_rules")))
                     .build());
             yPos += 30;
 
-
-            if (NamedLootClient.CONFIG.advancedRules.isEmpty()) {
+            if (profile.advancedRules.isEmpty()) {
                 final int noRulesY = yPos;
-                deferredDraws.add(context -> {
-                    MutableComponent helpText = Component.translatable("options.namedloot.no_rules_help").withStyle(ChatFormatting.GRAY, ChatFormatting.ITALIC);
+                this.addRenderableOnly((context, mouseX, mouseY, delta) -> {
+                    Component helpText = Component.translatable("options.namedloot.no_rules_help").withStyle(ChatFormatting.GRAY, ChatFormatting.ITALIC);
                     context.centeredText(this.font, helpText,
                             this.width / 2, noRulesY, 0xFFFFFFFF);
                 });
@@ -593,42 +701,38 @@ public class NamedLootModMenu implements ModMenuApi {
             } else {
                 int ruleDisplayIndex = 1;
                 int configRuleIndex = 0;
-                while (configRuleIndex < NamedLootClient.CONFIG.advancedRules.size()) {
+                while (configRuleIndex < profile.advancedRules.size()) {
                     final int groupStartIndex = configRuleIndex;
-                    NamedLootConfig.AdvancedRule firstRuleInGroup = NamedLootClient.CONFIG.advancedRules.get(groupStartIndex);
+                    NamedLootConfig.AdvancedRule firstRuleInGroup = profile.advancedRules.get(groupStartIndex);
 
-                    // --- Find all conditions that belong to this rule group ---
                     final List<NamedLootConfig.AdvancedRule> groupConditions = new ArrayList<>();
                     groupConditions.add(firstRuleInGroup);
 
                     int nextIndex = groupStartIndex + 1;
-                    while (nextIndex < NamedLootClient.CONFIG.advancedRules.size()) {
-                        NamedLootConfig.AdvancedRule nextRule = NamedLootClient.CONFIG.advancedRules.get(nextIndex);
-                        // A chained condition is identified by a null or empty textFormat string.
+                    while (nextIndex < profile.advancedRules.size()) {
+                        NamedLootConfig.AdvancedRule nextRule = profile.advancedRules.get(nextIndex);
                         if (nextRule.textFormat != null && !nextRule.textFormat.isEmpty()) {
-                            break; // This is the start of a new rule group.
+                            break;
                         }
                         groupConditions.add(nextRule);
                         nextIndex++;
                     }
 
-                    // --- Render Rule Header and Remove Button for the entire group ---
                     final int headerY = yPos;
                     int finalRuleDisplayIndex = ruleDisplayIndex;
-                    deferredDraws.add(context -> {
-                        MutableComponent ruleTitle = Component.literal("Rule " + finalRuleDisplayIndex).withStyle(ChatFormatting.BOLD);
+                    this.addRenderableOnly((context, mouseX, mouseY, delta) -> {
+                        Component ruleTitle = Component.literal("Rule " + finalRuleDisplayIndex).withStyle(ChatFormatting.BOLD);
                         context.text(this.font, ruleTitle,
                                 this.width / 2 - 100, headerY, SECTION_TITLE_COLOR);
                     });
 
                     this.addRenderableWidget(Button.builder(
                             Component.literal("−").withStyle(ChatFormatting.RED), btn -> {
-                                NamedLootClient.CONFIG.advancedRules.removeAll(groupConditions);
+                                profile.advancedRules.removeAll(groupConditions);
                                 this.init();
                             }).pos(this.width / 2 + 80, yPos).size(20, 20).build());
                     yPos += 25;
 
-                    // Enable/Disable Toggle for this specific rule group
                     addCheckbox(
                             "options.namedloot.rule_enabled",
                             firstRuleInGroup.ruleEnabled,
@@ -638,154 +742,226 @@ public class NamedLootModMenu implements ModMenuApi {
                     );
                     yPos += 24;
 
-                    // --- Loop through and render each condition in the group ---
                     for (int i = 0; i < groupConditions.size(); i++) {
                         final int conditionIndexInConfig = groupStartIndex + i;
                         final NamedLootConfig.AdvancedRule conditionRule = groupConditions.get(i);
 
                         if (i > 0) {
                             final int andY = yPos;
-                            deferredDraws.add(context -> context.centeredText(this.font,
+                            this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+                                    context.centeredText(this.font,
                                             Component.literal("AND").withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD),
                                             this.width / 2, andY, 0xFFFFFFFF));
                             yPos += 15;
                         }
 
+                        // --- Condition label + expand/collapse button ---
+                        String currentCond = conditionRule.condition;
+                        if (currentCond == null) { currentCond = "Contains"; conditionRule.condition = "Contains"; }
+
+                        // Determine if this condition's list is expanded
+                        String condStateKey = "cond_" + groupStartIndex + "_" + i;
+                        boolean expanded = expandedConditions.getOrDefault(condStateKey, false);
+
                         final int conditionLabelY = yPos;
-                        deferredDraws.add(context -> context.text(this.font,
+                        this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+                                context.text(this.font,
                                         Component.translatable("options.namedloot.condition"),
                                         this.width / 2 - 100, conditionLabelY, 0xFFFFFFFF));
-                        yPos += 16;
 
-                        // Condition toggle buttons
-                        int buttonWidth = 45;
-                        int buttonSpacing = 5;
-                        int startX = this.width / 2 - 100;
-
-                        Button containsButton = Button.builder(
-                                        Component.literal("Contains"), button -> {
-                                            conditionRule.condition = "Contains";
-                                            this.init();
-                                        }).pos(startX, yPos).size(buttonWidth, 20)
-                                .tooltip(Tooltip.create(Component.translatable("options.namedloot.tooltip.name_match")))
-                                .build();
-
-                        Button countLessButton = Button.builder(
-                                        Component.literal("Count <"), button -> {
-                                            conditionRule.condition = "Count <";
-                                            this.init();
-                                        }).pos(startX + (buttonWidth + buttonSpacing), yPos).size(buttonWidth, 20)
-                                .tooltip(Tooltip.create(Component.translatable("options.namedloot.tooltip.count_less")))
-                                .build();
-
-                        Button countMoreButton = Button.builder(
-                                        Component.literal("Count >"), button -> {
-                                            conditionRule.condition = "Count >";
-                                            this.init();
-                                        }).pos(startX + (buttonWidth + buttonSpacing) * 2, yPos).size(buttonWidth, 20)
-                                .tooltip(Tooltip.create(Component.translatable("options.namedloot.tooltip.count_more")))
-                                .build();
-
-                        Button countEqualButton = Button.builder(
-                                        Component.literal("Count ="), button -> {
-                                            conditionRule.condition = "Count =";
-                                            this.init();
-                                        }).pos(startX + (buttonWidth + buttonSpacing) * 3, yPos).size(buttonWidth, 20)
-                                .tooltip(Tooltip.create(Component.translatable("options.namedloot.tooltip.count_equal")))
-                                .build();
-
-                        containsButton.active = !"Contains".equals(conditionRule.condition);
-                        countLessButton.active = !"Count <".equals(conditionRule.condition);
-                        countMoreButton.active = !"Count >".equals(conditionRule.condition);
-                        countEqualButton.active = !"Count =".equals(conditionRule.condition);
-
-                        this.addRenderableWidget(containsButton);
-                        this.addRenderableWidget(countLessButton);
-                        this.addRenderableWidget(countMoreButton);
-                        this.addRenderableWidget(countEqualButton);
-                        yPos += 26;
-
-                        // Value label, text field, and the new remove condition button
-                        final int valueLabelY = yPos;
-                        deferredDraws.add(context -> context.text(this.font,
-                                        Component.translatable("options.namedloot.rule_value"),
-                                        this.width / 2 - 100, valueLabelY, 0xFFFFFFFF));
-                        yPos += 16;
-
-                        EditBox valueField = new EditBox(this.font, this.width / 2 - 100, yPos, 180, 20, Component.literal(""));
-                        valueField.setValue(conditionRule.value);
-                        valueField.setResponder(text -> conditionRule.value = text);
-                        this.addRenderableWidget(valueField);
-
-                        // New remove condition ('-') button
+                        // Expand/collapse button — shows current condition + [+] or [-]
+                        String toggleLabel = (expanded ? "\u25BC " : "\u25B6 ") + currentCond;
                         this.addRenderableWidget(Button.builder(
-                                        Component.literal("−").withStyle(ChatFormatting.RED), button -> {
-                                            NamedLootClient.CONFIG.advancedRules.remove(conditionIndexInConfig);
-                                            // If the first rule in a group is deleted, promote the next one to be the new "leader"
-                                            if (conditionIndexInConfig == groupStartIndex && groupConditions.size() > 1) {
-                                                NamedLootClient.CONFIG.advancedRules.get(groupStartIndex).textFormat = firstRuleInGroup.textFormat;
-                                            }
-                                            this.init();
-                                        }).pos(this.width / 2 + 85, yPos).size(20, 20)
-                                .tooltip(Tooltip.create(Component.translatable("options.namedloot.tooltip.remove_condition")))
+                                Component.literal(toggleLabel), button -> {
+                                    expandedConditions.put(condStateKey, !expanded);
+                                    this.init();
+                                }).pos(this.width / 2 - 100, yPos + 14).size(200, 20)
+                                .tooltip(Tooltip.create(Component.literal("Click to " + (expanded ? "collapse" : "expand") + " condition list")))
                                 .build());
-                        yPos += 26;
+                        yPos += 14 + 22; // label + button
+
+                        // --- Condition type list (only when expanded) ---
+                        if (expanded) {
+                            final int condListTop = yPos;
+                            final int condListHeight = 90; // shows 5 rows, scroll for more
+                            final int condListWidth = 200;
+                            final int condListLeft = this.width / 2 - 100;
+                            final String currentCondFinal = currentCond;
+                            final NamedLootConfig.AdvancedRule condRuleFinal = conditionRule;
+
+                            ConditionSelectionListWidget condList = new ConditionSelectionListWidget(
+                                    this.minecraft, condListWidth, condListHeight, condListTop,
+                                    18,
+                                    selected -> {
+                                        condRuleFinal.condition = selected;
+                                        this.init();
+                                    });
+                            condList.setX(condListLeft); condList.setY(condListTop); condList.setWidth(condListWidth); condList.setHeight(condListHeight);
+                            java.util.List<String> condOptions = new ArrayList<>(java.util.Arrays.asList(CONDITION_TYPES));
+                            condList.setOptions(condOptions, currentCondFinal);
+                            this.setupList(condList, "condition_" + groupStartIndex + "_" + i);
+                            this.addRenderableWidget(condList);
+                            yPos += condListHeight + 4;
+                        }
+
+                        // --- Value field(s) ---
+                        // "Has Any Enchantment" needs no value.
+                        // "Has Enchantment (with Level)" needs TWO fields (name + level).
+                        // All others need one field.
+                        boolean isEnchantWithLevel = "Has Enchantment (with Level)".equals(conditionRule.condition);
+                        boolean needsNoValue = "Has Any Enchantment".equals(conditionRule.condition);
+
+                        if (isEnchantWithLevel) {
+                            // Field 1: Enchantment name (optional)
+                            final int value1LabelY = yPos;
+                            this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+                                    context.text(this.font,
+                                            Component.literal("Enchantment (optional):"),
+                                            this.width / 2 - 100, value1LabelY, 0xFFFFFFFF));
+                            yPos += 16;
+
+                            EditBox enchField = new EditBox(this.font,
+                                    this.width / 2 - 100, yPos, 180, 20, Component.literal(""));
+                            enchField.setValue(conditionRule.value);
+                            enchField.setHint(Component.literal("e.g. Sharpness or minecraft:sharpness").withStyle(ChatFormatting.DARK_GRAY));
+                            enchField.setResponder(text -> conditionRule.value = text);
+                            this.addRenderableWidget(enchField);
+
+                            // Remove condition button
+                            this.addRenderableWidget(Button.builder(
+                                            Component.literal("\u2212").withStyle(ChatFormatting.RED), button -> {
+                                                profile.advancedRules.remove(conditionIndexInConfig);
+                                                if (conditionIndexInConfig == groupStartIndex && groupConditions.size() > 1) {
+                                                    profile.advancedRules.get(groupStartIndex).textFormat = firstRuleInGroup.textFormat;
+                                                }
+                                                this.init();
+                                            }).pos(this.width / 2 + 85, yPos).size(20, 20)
+                                    .tooltip(Tooltip.create(Component.translatable("options.namedloot.tooltip.remove_condition")))
+                                    .build());
+                            yPos += 26;
+
+                            // Field 2: Min level (optional)
+                            final int value2LabelY = yPos;
+                            this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+                                    context.text(this.font,
+                                            Component.literal("Min Level (optional):"),
+                                            this.width / 2 - 100, value2LabelY, 0xFFFFFFFF));
+                            yPos += 16;
+
+                            EditBox levelField = new EditBox(this.font,
+                                    this.width / 2 - 100, yPos, 180, 20, Component.literal(""));
+                            levelField.setValue(conditionRule.value2);
+                            levelField.setHint(Component.literal("e.g. 5 (leave empty = any level)").withStyle(ChatFormatting.DARK_GRAY));
+                            levelField.setResponder(text -> conditionRule.value2 = text);
+                            this.addRenderableWidget(levelField);
+                            yPos += 26;
+
+                        } else if (!needsNoValue) {
+                            // Single value field with dynamic label
+                            String dynLabel = "Value (" + conditionRule.condition + "):";
+                            final int valueLabelY = yPos;
+                            this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+                                    context.text(this.font,
+                                            Component.literal(dynLabel),
+                                            this.width / 2 - 100, valueLabelY, 0xFFFFFFFF));
+                            yPos += 16;
+
+                            EditBox valueField = new EditBox(this.font,
+                                    this.width / 2 - 100, yPos, 180, 20, Component.literal(""));
+                            valueField.setValue(conditionRule.value);
+                            valueField.setResponder(text -> conditionRule.value = text);
+                            this.addRenderableWidget(valueField);
+
+                            this.addRenderableWidget(Button.builder(
+                                            Component.literal("\u2212").withStyle(ChatFormatting.RED), button -> {
+                                                profile.advancedRules.remove(conditionIndexInConfig);
+                                                if (conditionIndexInConfig == groupStartIndex && groupConditions.size() > 1) {
+                                                    profile.advancedRules.get(groupStartIndex).textFormat = firstRuleInGroup.textFormat;
+                                                }
+                                                this.init();
+                                            }).pos(this.width / 2 + 85, yPos).size(20, 20)
+                                    .tooltip(Tooltip.create(Component.translatable("options.namedloot.tooltip.remove_condition")))
+                                    .build());
+                            yPos += 26;
+                        } else {
+                            // "Has Any Enchantment" — no value needed
+                            final int hintY = yPos;
+                            this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+                                    context.text(this.font,
+                                            Component.literal("(no value needed)").withStyle(ChatFormatting.DARK_GRAY),
+                                            this.width / 2 - 100, hintY, 0xFFFFFFFF));
+                            // Remove button for chained conditions
+                            if (i > 0) {
+                                this.addRenderableWidget(Button.builder(
+                                                Component.literal("\u2212").withStyle(ChatFormatting.RED), button -> {
+                                                    profile.advancedRules.remove(conditionIndexInConfig);
+                                                    this.init();
+                                                }).pos(this.width / 2 + 85, yPos).size(20, 20)
+                                        .tooltip(Tooltip.create(Component.translatable("options.namedloot.tooltip.remove_condition")))
+                                        .build());
+                            }
+                            yPos += 26;
+                        }
                     }
 
-                    // --- New Add Condition ('+') Button ---
+                    // Add Condition button
                     this.addRenderableWidget(Button.builder(
                                     Component.translatable("options.namedloot.add_condition").withStyle(ChatFormatting.GREEN), button -> {
                                         int insertAtIndex = groupStartIndex + groupConditions.size();
                                         NamedLootConfig.AdvancedRule newCondition = new NamedLootConfig.AdvancedRule();
-                                        newCondition.textFormat = ""; // Empty format marks it as a chained condition
-                                        NamedLootClient.CONFIG.advancedRules.add(insertAtIndex, newCondition);
+                                        newCondition.textFormat = "";
+                                        profile.advancedRules.add(insertAtIndex, newCondition);
                                         this.init();
                                     }).pos(this.width / 2 - 100, yPos).size(205, 20)
                             .tooltip(Tooltip.create(Component.translatable("options.namedloot.tooltip.add_condition")))
                             .build());
                     yPos += 26;
 
-
-                    // --- Shared Format Field for the Rule Group ---
+                    // Shared format field
                     final int formatLabelY = yPos;
-                    deferredDraws.add(context -> context.text(this.font,
+                    this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+                            context.text(this.font,
                                     Component.translatable("options.namedloot.rule_format"),
                                     this.width / 2 - 100, formatLabelY, 0xFFFFFFFF));
                     yPos += 16;
 
-                    EditBox formatField = new EditBox(this.font, this.width / 2 - 100, yPos, 200, 20, Component.literal(""));
-                    formatField.setValue(firstRuleInGroup.textFormat);
-                    formatField.setResponder(text -> NamedLootClient.CONFIG.advancedRules.get(groupStartIndex).textFormat = text);
-                    this.addRenderableWidget(formatField);
+                    EditBox advFormatField = new EditBox(this.font,
+                            this.width / 2 - 100, yPos, 200, 20, Component.literal(""));
+                    advFormatField.setMaxLength(200);
+                    advFormatField.setValue(firstRuleInGroup.textFormat);
+                    final NamedLootConfig.Profile profileRef = profile;
+                    final int groupStartFinal = groupStartIndex;
+                    advFormatField.setResponder(text ->
+                            profileRef.advancedRules.get(groupStartFinal).textFormat = text);
+                    this.addRenderableWidget(advFormatField);
 
                     this.addRenderableWidget(Button.builder(
                                     Component.translatable("options.namedloot.reset"), button -> {
-                                        NamedLootClient.CONFIG.advancedRules.get(groupStartIndex).textFormat = "{name} x{count}";
+                                        profile.advancedRules.get(groupStartIndex).textFormat = "{name} x{count}";
                                         this.init();
                                     }).pos(this.width / 2 + 105, yPos).size(40, 20)
                             .tooltip(Tooltip.create(Component.translatable("options.namedloot.tooltip.reset_format")))
                             .build());
                     yPos += 26;
 
-                    // Rule separator line
-                    if (configRuleIndex + groupConditions.size() < NamedLootClient.CONFIG.advancedRules.size()) {
+                    if (configRuleIndex + groupConditions.size() < profile.advancedRules.size()) {
                         final int separatorY = yPos;
-                        deferredDraws.add(context -> context.fill(this.width / 2 - 80, separatorY,
+                        this.addRenderableOnly((context, mouseX, mouseY, delta) -> context.fill(this.width / 2 - 80, separatorY,
                                 this.width / 2 + 80, separatorY + 1, 0x33FFFFFF));
                         yPos += 10;
                     }
                     yPos += 10;
 
-                    // Update loop counters
                     configRuleIndex += groupConditions.size();
                     ruleDisplayIndex++;
                 }
             }
 
-            // Save and close button (consistent with default tab)
             this.addRenderableWidget(Button.builder(
                     Component.translatable("options.namedloot.save_and_close"), button -> {
                         NamedLootClient.saveConfig();
+                        NamedLootClient.refreshActiveProfile();
+                        assert this.minecraft != null;
                         this.minecraft.gui.setScreen(this.parent);
                     }).pos(this.width / 2 - 100, yPos).size(200, 20).build());
             yPos += 20;
@@ -797,36 +973,338 @@ public class NamedLootModMenu implements ModMenuApi {
             int availableLeftSpace = (this.width / 2 - mainContentWidth / 2) - minSpacing;
             boolean canFitLeft = availableLeftSpace >= referenceWidth;
 
-            needsInlineColorReference = !(canFitLeft); //!(canFitLeft && referenceBottomY < saveButtonY);
+            needsInlineColorReference = !(canFitLeft);
 
             int extraTopPadding = 12;
             int finalYPos = yPos;
             int computedContentHeight;
             if (needsInlineColorReference) {
-                // Reference ditempatkan inline dengan jarak ekstra
                 int inlineY = yPos + extraTopPadding;
-                deferredDraws.add(context -> renderColorCodeContentAt(context, this.width / 2 - 100, this.width / 2 + 20, inlineY, false));
-                //yPos += extraTopPadding + referenceBoxHeight;
+                this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+                        renderColorCodeContentAt(context, this.width / 2 - 100, this.width / 2 + 20, inlineY, false));
                 computedContentHeight = finalYPos - (80 + scrollOffset) + 190;
-            }else{
+            } else {
                 computedContentHeight = finalYPos - (80 + scrollOffset);
             }
 
-
-            this.contentHeight = computedContentHeight; //Math.max(computedContentHeight, this.contentHeight);
+            this.contentHeight = computedContentHeight;
         }
 
+        // ==================================================================
+        //                             PROFILES TAB
+        // ==================================================================
+        private void renderProfilesTab() {
+            int yPos = 80 + scrollOffset;
+
+            // ==========================================================
+            // PROFILE MANAGEMENT SECTION
+            // ==========================================================
+            drawSectionHeader(yPos, "options.namedloot.section.profiles");
+            yPos += 20;
+
+            // "Add Profile" + name field
+            final int addLabelY = yPos;
+            this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+                    context.text(this.font,
+                            Component.translatable("options.namedloot.new_profile_name"),
+                            this.width / 2 - 100, addLabelY, 0xFFFFFFFF));
+            yPos += 16;
+
+            profileNameField = new EditBox(this.font,
+                    this.width / 2 - 100, yPos, 145, 20, Component.literal(""));
+            profileNameField.setMaxLength(32);
+            profileNameField.setHint(Component.literal("My Profile").withStyle(ChatFormatting.GRAY));
+            this.addRenderableWidget(profileNameField);
+
+            this.addRenderableWidget(Button.builder(
+                    Component.translatable("options.namedloot.add_profile"), button -> {
+                        String name = profileNameField.getValue().trim();
+                        if (name.isEmpty()) return;
+                        String key = uniqueProfileKey(name);
+                        NamedLootConfig.Profile p = new NamedLootConfig.Profile();
+                        p.displayName = name;
+                        NamedLootClient.CONFIG.profiles.put(key, p);
+                        profileNameField.setValue("");
+                        NamedLootClient.saveConfig();
+                        this.init();
+                    }).pos(this.width / 2 + 50, yPos).size(95, 20).build());
+            yPos += 30;
+
+            // Current world info (shown above the merged list so the user knows
+            // which world the [Bind]/[Unbind] buttons will affect).
+            if (NamedLootClient.currentWorldKey != null) {
+                final int curY = yPos;
+                this.addRenderableOnly((context, mouseX, mouseY, delta) -> {
+                    context.text(this.font,
+                            Component.translatable("options.namedloot.current_world"),
+                            this.width / 2 - 140, curY, 0xFFFFFFFF);
+                    context.text(this.font,
+                            Component.literal(NamedLootClient.currentWorldLabel).withStyle(ChatFormatting.AQUA),
+                            this.width / 2 - 140, curY + 12, 0xFFFFFFFF);
+                });
+                yPos += 30;
+            } else {
+                final int hintY = yPos;
+                this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+                        context.text(this.font,
+                                Component.translatable("options.namedloot.not_in_world_hint").withStyle(ChatFormatting.GRAY, ChatFormatting.ITALIC),
+                                this.width / 2 - 140, hintY, 0xFFFFFFFF));
+                yPos += 26;
+            }
+
+            // ==========================================================
+            // MERGED PROFILE LIST — single list that handles everything:
+            //  - Profile name (click to set as default)
+            //  - Status icons: ★ default, ▶ active, 🔗 bound to current world
+            //  - Inline buttons: [Bind/Unbind] (if in world) [Rename] [Copy] [Delete]
+            // This replaces the previous 3 separate lists (management, default
+            // selector, binding selector) so the UI doesn't blow up vertically
+            // when many profiles exist.
+            // ==========================================================
+            final int listLabelY = yPos;
+            this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+                    context.text(this.font,
+                            Component.translatable("options.namedloot.profiles_list").withStyle(ChatFormatting.UNDERLINE),
+                            this.width / 2 - 140, listLabelY, 0xFFFFFFFF));
+            yPos += 18;
+
+            {
+                java.util.List<ProfileManagementListWidget.Option> mgmtOptions = new ArrayList<>();
+                String currentBoundProfile = NamedLootClient.currentWorldKey != null
+                        ? NamedLootClient.CONFIG.bindings.get(NamedLootClient.currentWorldKey)
+                        : null;
+                for (String key : new ArrayList<>(NamedLootClient.CONFIG.profiles.keySet())) {
+                    NamedLootConfig.Profile p = NamedLootClient.CONFIG.profiles.get(key);
+                    ProfileManagementListWidget.Option o = new ProfileManagementListWidget.Option(key, p.displayName);
+                    o.isActive = (NamedLootClient.activeProfile == p);
+                    o.isDefault = key.equals(NamedLootClient.CONFIG.defaultProfileName);
+                    o.isBuiltIn = key.equals(NamedLootConfig.DEFAULT_PROFILE_KEY);
+                    o.isBoundToCurrentWorld = key.equals(currentBoundProfile);
+                    mgmtOptions.add(o);
+                }
+
+                // Minimum height for 5 rows (even if fewer profiles exist),
+                // capped at 8 rows (scroll for the rest).
+                int mgmtVisibleRows = Math.max(5, Math.min(mgmtOptions.size(), 8));
+                int mgmtListHeight = mgmtVisibleRows * 24;
+                int mgmtListWidth = 280; // reduced from 320 to minimize empty space
+                int mgmtListLeft = this.width / 2 - mgmtListWidth / 2;
+
+                ProfileManagementListWidget mgmtList = new ProfileManagementListWidget(
+                        this.minecraft, mgmtListWidth, mgmtListHeight, yPos, 24,
+                        NamedLootClient.currentWorldKey != null,
+                        // onRenameRequested — refresh UI (renamingKey already set by widget)
+                        key -> this.init(),
+                        // onCopyRequested
+                        key -> {
+                            NamedLootConfig.Profile src = NamedLootClient.CONFIG.profiles.get(key);
+                            if (src == null) return;
+                            String baseName = src.displayName + " Copy";
+                            String newKey = uniqueProfileKey(baseName);
+                            NamedLootConfig.Profile copy = new NamedLootConfig.Profile(src);
+                            copy.displayName = baseName;
+                            NamedLootClient.CONFIG.profiles.put(newKey, copy);
+                            NamedLootClient.saveConfig();
+                            this.init();
+                        },
+                        // onDeleteRequested
+                        key -> {
+                            NamedLootClient.CONFIG.profiles.remove(key);
+                            NamedLootClient.CONFIG.bindings.values().removeIf(v -> v.equals(key));
+                            if (NamedLootClient.CONFIG.defaultProfileName.equals(key)) {
+                                NamedLootClient.CONFIG.defaultProfileName = NamedLootConfig.DEFAULT_PROFILE_KEY;
+                            }
+                            if (editingProfileKey != null && editingProfileKey.equals(key)) {
+                                editingProfileKey = NamedLootConfig.DEFAULT_PROFILE_KEY;
+                            }
+                            NamedLootClient.saveConfig();
+                            NamedLootClient.refreshActiveProfile();
+                            this.init();
+                        },
+                        // onSetDefault — click on profile name
+                        key -> {
+                            NamedLootClient.CONFIG.defaultProfileName = key;
+                            NamedLootClient.saveConfig();
+                            NamedLootClient.refreshActiveProfile();
+                            this.init();
+                        },
+                        // onToggleBinding — Bind/Unbind button
+                        key -> {
+                            if (NamedLootClient.currentWorldKey == null) return;
+                            String current = NamedLootClient.CONFIG.bindings.get(NamedLootClient.currentWorldKey);
+                            if (key.equals(current)) {
+                                NamedLootClient.CONFIG.bindings.remove(NamedLootClient.currentWorldKey);
+                            } else {
+                                NamedLootClient.CONFIG.bindings.put(NamedLootClient.currentWorldKey, key);
+                            }
+                            NamedLootClient.saveConfig();
+                            NamedLootClient.refreshActiveProfile();
+                            this.init();
+                        },
+                        // onRenameConfirmed
+                        (oldKey, newDisplayName) -> {
+                            NamedLootConfig.Profile p = NamedLootClient.CONFIG.profiles.get(oldKey);
+                            if (p == null) return false;
+                            String newKey = uniqueProfileKey(newDisplayName);
+                            if (newKey.equals(oldKey)) {
+                                p.displayName = newDisplayName;
+                            } else {
+                                java.util.LinkedHashMap<String, NamedLootConfig.Profile> rebuilt = new java.util.LinkedHashMap<>();
+                                for (Map.Entry<String, NamedLootConfig.Profile> e : NamedLootClient.CONFIG.profiles.entrySet()) {
+                                    if (e.getKey().equals(oldKey)) {
+                                        p.displayName = newDisplayName;
+                                        rebuilt.put(newKey, p);
+                                    } else {
+                                        rebuilt.put(e.getKey(), e.getValue());
+                                    }
+                                }
+                                NamedLootClient.CONFIG.profiles = rebuilt;
+                                Map<String, String> newBindings = new java.util.HashMap<>();
+                                for (Map.Entry<String, String> b : NamedLootClient.CONFIG.bindings.entrySet()) {
+                                    newBindings.put(b.getKey(), b.getValue().equals(oldKey) ? newKey : b.getValue());
+                                }
+                                NamedLootClient.CONFIG.bindings = newBindings;
+                                if (NamedLootClient.CONFIG.defaultProfileName.equals(oldKey)) {
+                                    NamedLootClient.CONFIG.defaultProfileName = newKey;
+                                }
+                                if (editingProfileKey != null && editingProfileKey.equals(oldKey)) {
+                                    editingProfileKey = newKey;
+                                }
+                            }
+                            renamingKey = null;
+                            NamedLootClient.saveConfig();
+                            NamedLootClient.refreshActiveProfile();
+                            this.init();
+                            return true;
+                        });
+                this.setupList(mgmtList, "profiles_management");
+                mgmtList.setX(mgmtListLeft); mgmtList.setY(yPos); mgmtList.setWidth(mgmtListWidth); mgmtList.setHeight(mgmtListHeight);
+                mgmtList.setOptions(mgmtOptions);
+                this.addRenderableWidget(mgmtList);
+                yPos += mgmtListHeight + 8;
+            }
+
+            // ==========================================================
+            // ALL OTHER BINDINGS (not the current world)
+            // Shows world→profile mappings for worlds other than the current
+            // one, with a delete button each. The current world's binding is
+            // managed via the [Bind]/[Unbind] buttons in the list above.
+            // ==========================================================
+            if (!NamedLootClient.CONFIG.bindings.isEmpty()) {
+                drawSectionHeader(yPos, "options.namedloot.section.all_bindings");
+                yPos += 20;
+
+                for (String worldKey : new ArrayList<>(NamedLootClient.CONFIG.bindings.keySet())) {
+                    // Skip current world — it's managed in the list above
+                    if (worldKey.equals(NamedLootClient.currentWorldKey)) continue;
+                    String profileName = NamedLootClient.CONFIG.bindings.get(worldKey);
+                    NamedLootConfig.Profile p = NamedLootClient.CONFIG.profiles.get(profileName);
+                    String display = p != null ? p.displayName : "(missing)";
+                    final int rowY = yPos;
+
+                    this.addRenderableOnly((context, mouseX, mouseY, delta) -> {
+                        context.text(this.font,
+                                Component.literal(worldKey).withStyle(ChatFormatting.AQUA),
+                                this.width / 2 - 100, rowY, 0xFFFFFFFF);
+                        context.text(this.font,
+                                Component.literal("\u2192 " + display).withStyle(ChatFormatting.GOLD),
+                                this.width / 2 - 100, rowY + 12, 0xFFFFFFFF);
+                    });
+
+                    this.addRenderableWidget(Button.builder(
+                            Component.literal("\u2715").withStyle(ChatFormatting.RED), button -> {
+                                NamedLootClient.CONFIG.bindings.remove(worldKey);
+                                NamedLootClient.saveConfig();
+                                NamedLootClient.refreshActiveProfile();
+                                this.init();
+                            }).pos(this.width / 2 + 85, yPos).size(20, 20).build());
+                    yPos += 30;
+                }
+            }
+
+            // Save and close button
+            this.addRenderableWidget(Button.builder(
+                    Component.translatable("options.namedloot.save_and_close"), button -> {
+                        NamedLootClient.saveConfig();
+                        NamedLootClient.refreshActiveProfile();
+                        assert this.minecraft != null;
+                        this.minecraft.gui.setScreen(this.parent);
+                    }).pos(this.width / 2 - 100, yPos).size(200, 20).build());
+            yPos += 20;
+
+            int finalYPos = yPos;
+            this.contentHeight = finalYPos - (80 + scrollOffset);
+        }
+
+        // ==================================================================
+        //                           SHARED UI HELPERS
+        // ==================================================================
+
+        /** Renders the profile selector at the top of Default/Advanced tabs. */
+        private int renderProfileSelector(int yPos) {
+            final int labelY = yPos;
+            this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+                    context.text(this.font,
+                            Component.translatable("options.namedloot.editing_profile"),
+                            this.width / 2 - 100, labelY, 0xFFFFFFFF));
+            yPos += 16;
+
+            String currentKey = resolveEditingKey();
+
+            // Build the list of options (one per profile)
+            java.util.List<ProfileSelectionListWidget.Option> options = new ArrayList<>();
+            for (String key : new ArrayList<>(NamedLootClient.CONFIG.profiles.keySet())) {
+                NamedLootConfig.Profile p = NamedLootClient.CONFIG.profiles.get(key);
+                ProfileSelectionListWidget.Option o = new ProfileSelectionListWidget.Option(key, p.displayName);
+                o.isActive = (NamedLootClient.activeProfile == p);
+                o.isDefault = key.equals(NamedLootClient.CONFIG.defaultProfileName);
+                o.isSelected = key.equals(currentKey);
+                options.add(o);
+            }
+
+            // List height: cap at 5 rows visible, but expand if fewer profiles
+            int visibleRows = Math.min(Math.max(options.size(), 1), 5);
+            int listHeight = visibleRows * 18;
+            int listWidth = 200;
+            int listLeft = this.width / 2 - 100;
+
+            ProfileSelectionListWidget list = new ProfileSelectionListWidget(
+                    this.minecraft, listWidth, listHeight, yPos,
+                    18,
+                    selectedKey -> {
+                        editingProfileKey = selectedKey;
+                        this.init();
+                    });
+            list.setX(listLeft); list.setY(yPos); list.setWidth(listWidth); list.setHeight(listHeight);
+            list.setOptions(options);
+            this.setupList(list, "editing_profile");
+            this.addRenderableWidget(list);
+
+            yPos += listHeight + 6;
+            return yPos;
+        }
+
+        /** Build a unique profile key from a display name. */
+        private String uniqueProfileKey(String displayName) {
+            String base = displayName == null ? "profile" : displayName.trim();
+            if (base.isEmpty()) base = "profile";
+            String key = base;
+            int n = 2;
+            while (NamedLootClient.CONFIG.profiles.containsKey(key)) {
+                key = base + " (" + n + ")";
+                n++;
+            }
+            return key;
+        }
 
         // Helper method to draw a section header with a separator line
         private void drawSectionHeader(int yPos, String translationKey) {
             final int y = yPos;
-            deferredDraws.add(context -> {
-                // Draw section title
-                MutableComponent sectionTitle = Component.translatable(translationKey).withStyle(ChatFormatting.BOLD);
+            this.addRenderableOnly((context, mouseX, mouseY, delta) -> {
+                Component sectionTitle = Component.translatable(translationKey).withStyle(ChatFormatting.BOLD);
                 context.text(this.font, sectionTitle,
                         this.width / 2 - 100, y, SECTION_TITLE_COLOR);
 
-                // Draw separator line
                 context.fill(this.width / 2 - 100, y + 12,
                         this.width / 2 + 100, y + 13, SECTION_SEPARATOR_COLOR);
             });
@@ -850,7 +1328,7 @@ public class NamedLootModMenu implements ModMenuApi {
             this.addRenderableWidget(checkbox);
         }
 
-        private void addNameColorSlider(int y, String type, float initialValue) {
+        private void addNameColorSlider(int y, String type, float initialValue, NamedLootConfig.Profile profile) {
             AbstractSliderButton slider = new AbstractSliderButton(this.width / 2 - 100, y, 200, 20,
                     Component.translatable("options.namedloot.name_" + type, (int)(initialValue * 255)),
                     initialValue) {
@@ -862,9 +1340,9 @@ public class NamedLootModMenu implements ModMenuApi {
                 @Override
                 protected void applyValue() {
                     switch (type) {
-                        case "red" -> NamedLootClient.CONFIG.nameRed = (float) this.value;
-                        case "green" -> NamedLootClient.CONFIG.nameGreen = (float) this.value;
-                        case "blue" -> NamedLootClient.CONFIG.nameBlue = (float) this.value;
+                        case "red" -> profile.nameRed = (float) this.value;
+                        case "green" -> profile.nameGreen = (float) this.value;
+                        case "blue" -> profile.nameBlue = (float) this.value;
                     }
                     this.updateMessage();
                 }
@@ -872,7 +1350,7 @@ public class NamedLootModMenu implements ModMenuApi {
             this.addRenderableWidget(slider);
         }
 
-        private void addCountColorSlider(int y, String type, float initialValue) {
+        private void addCountColorSlider(int y, String type, float initialValue, NamedLootConfig.Profile profile) {
             AbstractSliderButton slider = new AbstractSliderButton(this.width / 2 - 100, y, 200, 20,
                     Component.translatable("options.namedloot.count_" + type, (int)(initialValue * 255)),
                     initialValue) {
@@ -884,9 +1362,9 @@ public class NamedLootModMenu implements ModMenuApi {
                 @Override
                 protected void applyValue() {
                     switch (type) {
-                        case "red" -> NamedLootClient.CONFIG.countRed = (float) this.value;
-                        case "green" -> NamedLootClient.CONFIG.countGreen = (float) this.value;
-                        case "blue" -> NamedLootClient.CONFIG.countBlue = (float) this.value;
+                        case "red" -> profile.countRed = (float) this.value;
+                        case "green" -> profile.countGreen = (float) this.value;
+                        case "blue" -> profile.countBlue = (float) this.value;
                     }
                     this.updateMessage();
                 }
@@ -894,7 +1372,6 @@ public class NamedLootModMenu implements ModMenuApi {
             this.addRenderableWidget(slider);
         }
 
-        // Add a new method to ensure the scrollOffset is valid based on current dimensions
         private void validateScrollOffset() {
             final int contentYStart = 80;
             final int bottomMargin = 25;
@@ -912,151 +1389,262 @@ public class NamedLootModMenu implements ModMenuApi {
         }
 
         @Override
-        public void resize(int width, int height) {
-            super.resize(width, height);
+        public boolean keyPressed(net.minecraft.client.input.KeyEvent keyInput) {
+            int keyCode = keyInput.key();
+            // Dispatch Up/Down arrow keys ONLY to the list widget the user last
+            // interacted with (looked up by listId, which survives init() rebuilds).
+            // We MUST return true here and NOT fall through to super.keyPressed
+            // for arrow keys, because vanilla's ParentElement.keyPressed would
+            // dispatch to whatever element currently has focus — which may be a
+            // different list widget than the one the user intended.
+            if (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_UP
+                    || keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_DOWN) {
+                var target = findLastInteractedList();
+                if (target != null) {
+                    if (target.keyPressed(keyInput)) {
+                        return true;
+                    }
+                }
+                // If no last-interacted list, swallow arrow keys to prevent
+                // vanilla from dispatching them to an arbitrary focused list.
+                return true;
+            }
+            return super.keyPressed(keyInput);
         }
-
 
         @Override
         public boolean mouseScrolled(double mouseX, double mouseY, double horizontalAmount, double verticalAmount) {
-
-            // Do immediate scroll too for responsive feel
+            // Let list widgets handle their own scrolling when the mouse is over them
+            for (var child : this.children()) {
+                if (child instanceof net.minecraft.client.gui.components.AbstractSelectionList
+                        && child.isMouseOver(mouseX, mouseY)) {
+                    return child.mouseScrolled(mouseX, mouseY, horizontalAmount, verticalAmount);
+                }
+            }
+            // Otherwise, scroll the main content area
             scrollOffset = scrollOffset + (int)(verticalAmount * 20);
-            // Validate the scroll position
             validateScrollOffset();
-            // Reinitialize with the new scroll position
             this.init();
             return true;
         }
 
         @Override
-        public boolean mouseDragged(MouseButtonEvent click, double offsetX, double offsetY) {
-            // Handle mouse dragging for scrolling
+        public boolean mouseDragged(net.minecraft.client.input.MouseButtonEvent click, double deltaX, double deltaY) {
+            double mouseX = click.x();
+            double mouseY = click.y();
+            int button = click.button();
+            // Handle MANUAL list-widget scrollbar drag first.
+            if (button == 0 && draggedListScrollbar != null) {
+                // The list widget might have been rebuilt by init() — find the
+                // current one by listId. If not found (e.g. tab changed), cancel.
+                String id = getListId(draggedListScrollbar);
+                var current = findListById(id);
+                if (current == null) {
+                    draggedListScrollbar = null;
+                    return false;
+                }
+                manualScrollList(current, mouseY);
+                return true;
+            }
             if (isScrolling) {
-                scrollOffset = scrollOffset - (int) offsetY;
-                // Validate the new scroll position
+                scrollOffset = scrollOffset - (int)deltaY;
                 validateScrollOffset();
-                // Reinitialize all elements with the new scroll position
                 this.init();
                 return true;
             }
-            return super.mouseDragged(click, offsetX, offsetY);
+            return super.mouseDragged(click, deltaX, deltaY);
+        }
+
+        /** Find a list widget by listId among current children. */
+        private net.minecraft.client.gui.components.AbstractSelectionList<?> findListById(String id) {
+            if (id == null) return null;
+            for (var child : this.children()) {
+                if (child instanceof ProfileSelectionListWidget pslw && id.equals(pslw.getListId())) return pslw;
+                if (child instanceof ConditionSelectionListWidget cslw && id.equals(cslw.getListId())) return cslw;
+                if (child instanceof ProfileManagementListWidget pmlw && id.equals(pmlw.getListId())) return pmlw;
+            }
+            return null;
+        }
+
+        /** Helper to get listId from any of our list widget types. */
+        private static String getListId(net.minecraft.client.gui.components.AbstractSelectionList<?> list) {
+            if (list instanceof ProfileSelectionListWidget p) return p.getListId();
+            if (list instanceof ConditionSelectionListWidget c) return c.getListId();
+            if (list instanceof ProfileManagementListWidget m) return m.getListId();
+            return null;
         }
 
         @Override
-        public boolean mouseClicked(MouseButtonEvent click, boolean doubled) {
-            // Handle tab button clicks first (before scissor area)
-            if (click.y() >= 35 && click.y() <= 55) {
-                if (click.x() >= (double) this.width / 2 - 100 && click.x() <= (double) this.width / 2 - 5) {
-                    // Default tab clicked
-                    currentTab = 0;
-                    this.init();
-                    return true;
-                } else if (click.x() >= (double) this.width / 2 + 5 && click.x() <= (double) this.width / 2 + 100) {
-                    // Advanced tab clicked
-                    currentTab = 1;
+        public boolean mouseClicked(net.minecraft.client.input.MouseButtonEvent click, boolean quickAction) {
+            double mouseX = click.x();
+            double mouseY = click.y();
+            int button = click.button();
+            // Handle tab button clicks (3 tabs now)
+            if (mouseY >= 35 && mouseY <= 55) {
+                int w = 64; // width per tab
+                int gap = 4;
+                int totalW = w * 3 + gap * 2;
+                int startX = this.width / 2 - totalW / 2;
+                if (mouseX >= startX && mouseX <= startX + totalW) {
+                    int newTab;
+                    if (mouseX < startX + w) {
+                        newTab = 0;
+                    } else if (mouseX < startX + w * 2 + gap) {
+                        newTab = 1;
+                    } else {
+                        newTab = 2;
+                    }
+                    if (newTab != currentTab) {
+                        currentTab = newTab;
+                        scrollOffset = 0; // reset main content scroll on tab change
+                        lastInteractedListId = null; // reset which list gets arrow keys
+                        draggedListScrollbar = null; // cancel any scrollbar drag
+                    }
                     this.init();
                     return true;
                 }
             }
 
-            // Handle scrollbar clicks
-            if (click.button() == 0 && click.x() > this.width - 15) {
-                isScrolling = true;
-                return true;
+ 
+            if (button == 0) {
+                for (var child : this.children()) {
+                    if (child instanceof net.minecraft.client.gui.components.AbstractSelectionList<?> list) {
+                        if (isOnListScrollbar(list, mouseX, mouseY) && list.children().size() > 0) {
+                            // Only allow drag if the list actually overflows
+                            // (has more entries than fit). Otherwise the scrollbar
+                            // isn't drawn and dragging is meaningless.
+                            int visibleHeight = list.getHeight();
+                            int itemHeight = list instanceof ProfileManagementListWidget ? 24 : 18;
+                            int contentHeight = list.children().size() * itemHeight + 10;
+                            if (contentHeight > visibleHeight) {
+                                draggedListScrollbar = list;
+                                scrollbarDragStartMouseY = mouseY;
+                                scrollbarDragStartScrollY = list.scrollAmount();
+                                // Immediately scroll to where the user clicked
+                                manualScrollList(list, mouseY);
+                                return true;
+                            }
+                        }
+                    }
+                }
             }
 
-            // Only handle other clicks if they're in the content area
-            if (click.y() >= 80) {
-                return super.mouseClicked(click, doubled);
+            // Detect clicks on the MAIN screen scrollbar (rightmost 12px).
+            if (button == 0 && mouseX > this.width - 15) {
+                boolean overListWidget = false;
+                for (var child : this.children()) {
+                    if (child instanceof net.minecraft.client.gui.components.AbstractSelectionList
+                            && child.isMouseOver(mouseX, mouseY)) {
+                        overListWidget = true;
+                        break;
+                    }
+                }
+                if (!overListWidget) {
+                    isScrolling = true;
+                    return true;
+                }
+            }
+
+            if (mouseY >= 80) {
+                return super.mouseClicked(click, quickAction);
             }
 
             return false;
         }
 
         @Override
-        public boolean mouseReleased(MouseButtonEvent click) {
-            // Stop scrolling when mouse is released
-            if (click.button() == 0) { // Left mouse button
+        public boolean mouseReleased(net.minecraft.client.input.MouseButtonEvent click) {
+            int button = click.button();
+            if (button == 0) {
                 isScrolling = false;
+                draggedListScrollbar = null;
             }
             return super.mouseReleased(click);
         }
 
+
         @Override
         public void extractRenderState(GuiGraphicsExtractor context, int mouseX, int mouseY, float delta) {
-            // Render background
-            //this.renderBackground(context, mouseX, mouseY, delta);
+            ////this.renderBackground(context, mouseX, mouseY, delta);
 
-            // Draw title
-            MutableComponent titleText = Component.literal("✦ ").withStyle(ChatFormatting.GOLD)
+            Component titleText = Component.literal("✦ ").withStyle(ChatFormatting.GOLD)
                     .append(this.title)
                     .append(Component.literal(" ✦").withStyle(ChatFormatting.GOLD));
             int titleX = this.width / 2;
             int titleY = 15;
 
             context.centeredText(this.font, titleText, titleX, titleY, 0xFFFFFFFF);
-            //context.fill(this.width / 4, titleY + 12, this.width * 3/4, titleY + 13, 0x55FFFFFF);
 
-            // Render tab buttons manually (always visible, not affected by scroll)
             renderTabButtons(context, mouseX, mouseY, delta);
 
-            // Create scissor area for scrollable content
             int clipStartY = 80;
             int clipHeight = this.height - clipStartY - 25;
 
             context.enableScissor(0, clipStartY, this.width, clipStartY + clipHeight);
 
-            // Render all scrollable content
-            for (java.util.function.Consumer<GuiGraphicsExtractor> draw : deferredDraws) {
-                draw.accept(context);
-            }
-
             super.extractRenderState(context, mouseX, mouseY, delta);
 
-            // Render color previews
             renderColorPreviews(context);
 
-            // Render color code reference for Advanced tab (outside scissor)
             renderColorCodeReference(context);
 
             context.disableScissor();
 
-            // Draw scrollbar outside scissor area
+            // Render list-widget tooltips OUTSIDE the scissor area so they
+            // aren't clipped. Each list widget captures the hovered entry's
+            // tooltip during its render pass and stores it for us to draw now.
+            for (var child : this.children()) {
+                if (child instanceof ProfileSelectionListWidget pslw) {
+                    pslw.renderPendingTooltip(context);
+                } else if (child instanceof ConditionSelectionListWidget cslw) {
+                    cslw.renderPendingTooltip(context);
+                } else if (child instanceof ProfileManagementListWidget pmlw) {
+                    pmlw.renderPendingTooltip(context);
+                }
+            }
+
             if (contentHeight > clipHeight) {
                 drawScrollbar(context);
             }
+
+            // Reset flag for next frame
+            
         }
 
         private void renderTabButtons(GuiGraphicsExtractor context, int mouseX, int mouseY, float delta) {
-            // Create tab buttons
+            int w = 64;
+            int gap = 4;
+            int totalW = w * 3 + gap * 2;
+            int startX = this.width / 2 - totalW / 2;
+
             Button defaultButton = Button.builder(
                     Component.literal("Default"), button -> {
-                        currentTab = 0;
+                        if (currentTab != 0) { currentTab = 0; scrollOffset = 0; lastInteractedListId = null; }
                         this.init();
-                    }).pos(this.width / 2 - 100, 35).size(95, 20).build();
-
+                    })
+                    .pos(startX, 35).size(w, 20).build();
             Button advancedButton = Button.builder(
                     Component.literal("Advanced"), button -> {
-                        currentTab = 1;
+                        if (currentTab != 1) { currentTab = 1; scrollOffset = 0; lastInteractedListId = null; }
                         this.init();
-                    }).pos(this.width / 2 + 5, 35).size(95, 20).build();
+                    })
+                    .pos(startX + w + gap, 35).size(w, 20).build();
+            Button profilesButton = Button.builder(
+                    Component.literal("Profiles"), button -> {
+                        if (currentTab != 2) { currentTab = 2; scrollOffset = 0; lastInteractedListId = null; }
+                        this.init();
+                    })
+                    .pos(startX + (w + gap) * 2, 35).size(w, 20).build();
 
-            // Highlight active tab by making it inactive (darker)
-            if (currentTab == 0) {
-                defaultButton.active = false;
-            } else {
-                advancedButton.active = false;
-            }
+            if (currentTab == 0) defaultButton.active = false;
+            else if (currentTab == 1) advancedButton.active = false;
+            else profilesButton.active = false;
 
-            // Render buttons
             defaultButton.extractRenderState(context, mouseX, mouseY, delta);
             advancedButton.extractRenderState(context, mouseX, mouseY, delta);
+            profilesButton.extractRenderState(context, mouseX, mouseY, delta);
         }
 
-
-
-        // Improved scrollbar with smoother appearance
         private void drawScrollbar(GuiGraphicsExtractor context) {
             int visibleHeight = this.height - 80 - 25;
             float contentRatio = (float)visibleHeight / Math.max(contentHeight, 1);
@@ -1082,31 +1670,32 @@ public class NamedLootModMenu implements ModMenuApi {
                     0x80BBBBBB, 0x80999999
             );
 
-            context.outline(scrollbarX, scrollbarY, 4, scrollbarHeight, 0x40FFFFFF);
+            context.fill(scrollbarX, scrollbarY, scrollbarX + 4, scrollbarY + 1, 0x40FFFFFF);
+                context.fill(scrollbarX, scrollbarY + scrollbarHeight - 1, scrollbarX + 4, scrollbarY + scrollbarHeight, 0x40FFFFFF);
+                context.fill(scrollbarX, scrollbarY, scrollbarX + 1, scrollbarY + scrollbarHeight, 0x40FFFFFF);
+                context.fill(scrollbarX + 3, scrollbarY, scrollbarX + 4, scrollbarY + scrollbarHeight, 0x40FFFFFF);
         }
 
-        // Separate method to render color previews
         private void renderColorPreviews(GuiGraphicsExtractor context) {
-            // Only show color previews if not using manual formatting AND in Default tab
-            if (currentTab == 0 && !NamedLootClient.CONFIG.useManualFormatting) {
-                // Render name color preview with gradient for a more appealing look
+            if (currentTab != 0) return;
+            NamedLootConfig.Profile profile = getEditingProfile();
+            if (profile == null) return;
+
+            if (!profile.useManualFormatting) {
                 int namePreviewY = nameColorLabelYPos + 88;
-                // Name color
-                int nameRed = (int)(NamedLootClient.CONFIG.nameRed * 255);
-                int nameGreen = (int)(NamedLootClient.CONFIG.nameGreen * 255);
-                int nameBlue = (int)(NamedLootClient.CONFIG.nameBlue * 255);
+                int nameRed = (int)(profile.nameRed * 255);
+                int nameGreen = (int)(profile.nameGreen * 255);
+                int nameBlue = (int)(profile.nameBlue * 255);
                 int nameColor = (nameRed << 16) | (nameGreen << 8) | nameBlue | 0xFF000000;
 
                 if (namePreviewY + PREVIEW_SIZE > 25 && namePreviewY < this.height - 25) {
                     drawEnhancedColorPreview(context, this.width / 2 + PREVIEW_X_OFFSET, namePreviewY, nameColor);
                 }
 
-                // Render count color preview
                 int countPreviewY = countColorLabelYPos + 88;
-                // Count color
-                int countRed = (int)(NamedLootClient.CONFIG.countRed * 255);
-                int countGreen = (int)(NamedLootClient.CONFIG.countGreen * 255);
-                int countBlue = (int)(NamedLootClient.CONFIG.countBlue * 255);
+                int countRed = (int)(profile.countRed * 255);
+                int countGreen = (int)(profile.countGreen * 255);
+                int countBlue = (int)(profile.countBlue * 255);
                 int countColor = (countRed << 16) | (countGreen << 8) | countBlue | 0xFF000000;
 
                 if (countPreviewY + PREVIEW_SIZE > 25 && countPreviewY < this.height - 25) {
@@ -1114,49 +1703,32 @@ public class NamedLootModMenu implements ModMenuApi {
                 }
             }
 
-            if (currentTab == 0) {
-                // Fix the format preview text position
-                int formatPreviewY = this.formatField != null ? this.formatField.getY() - 20 : 0;
+            // Format preview
+            int formatPreviewY = this.formatField != null ? this.formatField.getY() - 20 : 0;
+            if (formatPreviewY > 25 && formatPreviewY < this.height - 25) {
+                MutableComponent previewText = createPreviewText(profile);
 
-                // Only render the preview if it's in the visible area
-                if (formatPreviewY > 25 && formatPreviewY < this.height - 25) {
-                    // Create the preview text
-                    MutableComponent previewText = createPreviewText();
+                int boxWidth = 200;
+                int boxHeight = 20;
+                int boxX = this.width / 2 - boxWidth / 2;
+                int boxY = formatPreviewY - 5;
 
-                    // Draw the preview text in a dedicated box with a subtle gradient background
-                    int boxWidth = 200;
-                    int boxHeight = 20;
-                    int boxX = this.width / 2 - boxWidth / 2;
-                    int boxY = formatPreviewY - 5;
+                context.fillGradient(boxX, boxY, boxX + boxWidth, boxY + boxHeight, 0x40202040, 0x40404080);
+                context.fill(boxX, boxY, boxX + boxWidth, boxY + 1, 0x55AAAAAA);
+                    context.fill(boxX, boxY + boxHeight - 1, boxX + boxWidth, boxY + boxHeight, 0x55AAAAAA);
+                    context.fill(boxX, boxY, boxX + 1, boxY + boxHeight, 0x55AAAAAA);
+                    context.fill(boxX + boxWidth - 1, boxY, boxX + boxWidth, boxY + boxHeight, 0x55AAAAAA);
 
-                    // Draw a pretty gradient background for the preview
-                    context.fillGradient(
-                            boxX, boxY,
-                            boxX + boxWidth, boxY + boxHeight,
-                            0x40202040, 0x40404080
-                    );
-
-                    // Add subtle border
-                    context.outline(boxX, boxY, boxWidth, boxHeight, 0x55AAAAAA);
-
-                    context.centeredText(
-                            this.font,
-                            previewText,
-                            this.width / 2,
-                            formatPreviewY,
-                            0xFFFFFFFF
-                    );
-                }
+                context.centeredText(this.font, previewText, this.width / 2, formatPreviewY, 0xFFFFFFFF);
             }
         }
 
         private void renderColorCodeReference(GuiGraphicsExtractor context) {
-            if (currentTab == 0 && NamedLootClient.CONFIG.useManualFormatting) {
+            if (currentTab == 0 && getEditingProfile() != null && getEditingProfile().useManualFormatting) {
+                int fieldY = this.formatField != null ? this.formatField.getY() : 0;
                 renderColorCodeContentAt(context, this.width / 2 - 100, this.width / 2 + 20,
-                        this.formatField.getY() + 26, false);
+                        fieldY + 26, false);
             } else if (currentTab == 1) {
-                // Advanced tab - Check if there's enough space for left side placement
-
                 int referenceBoxHeight = 320;
                 int minSpacing = 20;
                 int referenceWidth = 230;
@@ -1164,13 +1736,16 @@ public class NamedLootModMenu implements ModMenuApi {
                 int referenceX = this.width / 2 - mainContentWidth / 2 - referenceWidth - minSpacing;
                 int referenceY = 120;
                 if (!needsInlineColorReference) {
-
                     context.fillGradient(
                             referenceX - 10, referenceY - 10,
                             referenceX + referenceWidth + 10, referenceY + referenceBoxHeight + 10,
                             0x80000000, 0x80202020
                     );
-                    context.outline(referenceX - 10, referenceY - 10, referenceWidth + 20, referenceBoxHeight + 20, 0x88FFFFFF);
+                    int rbX = referenceX - 10, rbY = referenceY - 10, rbW = referenceWidth + 20, rbH = referenceBoxHeight + 20;
+                    context.fill(rbX, rbY, rbX + rbW, rbY + 1, 0x88FFFFFF);
+                    context.fill(rbX, rbY + rbH - 1, rbX + rbW, rbY + rbH, 0x88FFFFFF);
+                    context.fill(rbX, rbY, rbX + 1, rbY + rbH, 0x88FFFFFF);
+                    context.fill(rbX + rbW - 1, rbY, rbX + rbW, rbY + rbH, 0x88FFFFFF);
 
                     renderColorCodeContentAt(context, referenceX, referenceX + 110, referenceY, true);
                 }
@@ -1192,7 +1767,6 @@ public class NamedLootModMenu implements ModMenuApi {
                 colorY += 16;
             }
 
-            // Color codes dalam 2 kolom
             context.text(this.font, Component.literal("&0 ").append(
                     Component.literal("Black").withStyle(ChatFormatting.BLACK)), leftX, colorY, 0xFFFFFFFF);
             context.text(this.font, Component.literal("&8 ").append(
@@ -1241,13 +1815,11 @@ public class NamedLootModMenu implements ModMenuApi {
                     Component.literal("White").withStyle(ChatFormatting.WHITE)), rightX, colorY, 0xFFFFFFFF);
             colorY += 18;
 
-            // Formatting codes section header
             context.text(this.font,
                     Component.literal("Formatting Codes:").withStyle(ChatFormatting.UNDERLINE),
                     leftX, colorY, 0xFFFFFFFF);
             colorY += 16;
 
-            // Formatting codes
             context.text(this.font, Component.literal("&l ").append(
                     Component.literal("Bold").withStyle(ChatFormatting.BOLD)), leftX, colorY, 0xFFFFFFFF);
             context.text(this.font, Component.literal("&n ").append(
@@ -1266,53 +1838,71 @@ public class NamedLootModMenu implements ModMenuApi {
                     Component.literal("Reset")), rightX, colorY, 0xFFFFFFFF);
         }
 
-        // Enhanced color preview with label and better visuals
         private void drawEnhancedColorPreview(GuiGraphicsExtractor context, int x, int y, int color) {
             int previewWidth = PREVIEW_SIZE;
             int previewHeight = PREVIEW_SIZE;
 
-            // Draw outer border (dark with gradient)
-            context.fillGradient(
-                    x - 2, y - 2,
-                    x + previewWidth + 2, y + previewHeight + 2,
-                    0xFF222222, 0xFF444444
-            );
-
-            // Draw inner border (light)
+            context.fillGradient(x - 2, y - 2, x + previewWidth + 2, y + previewHeight + 2, 0xFF222222, 0xFF444444);
             context.fill(x - 1, y - 1, x + previewWidth + 1, y + previewHeight + 1, 0xFFAAAAAA);
-
-            // Draw color preview
             context.fill(x, y, x + previewWidth, y + previewHeight, color);
-
         }
 
-
-        // Create a separate method for generating the preview text
-        private MutableComponent createPreviewText() {
-            // Create example ItemStack for preview
+        private MutableComponent createPreviewText(NamedLootConfig.Profile profile) {
             ItemStack previewItem;
             try {
-                previewItem = Items.DIAMOND.getDefaultInstance().copyWithCount(64);
+                previewItem = net.minecraft.world.item.Items.DIAMOND.getDefaultInstance().copyWithCount(64);
             } catch (Throwable t) {
                 previewItem = null;
             }
 
-            // Use the same text formatting methods as in WorldRenderEventHandler for consistency
             if (previewItem == null) {
-                String fmt = NamedLootClient.CONFIG.textFormat;
+                String fmt = profile.textFormat;
                 String preview = fmt.replace("{name}", "Diamond").replace("{count}", "64");
-                return Component.literal(preview);
-            } else if (NamedLootClient.CONFIG.useManualFormatting) {
-                // For manual formatting, use the same parsing method
+                MutableComponent result = Component.literal("");
+                Style currentStyle = Style.EMPTY;
+                StringBuilder seg = new StringBuilder();
+                for (int i = 0; i < preview.length(); i++) {
+                    char ch = preview.charAt(i);
+                    if (ch == '&' && i + 1 < preview.length()) {
+                        if (seg.length() > 0) { result.append(Component.literal(seg.toString()).setStyle(currentStyle)); seg.setLength(0); }
+                        char code = preview.charAt(++i);
+                        currentStyle = switch (code) {
+                            case '0' -> currentStyle.withColor(TextColor.fromRgb(0x000000));
+                            case '1' -> currentStyle.withColor(TextColor.fromRgb(0x0000AA));
+                            case '2' -> currentStyle.withColor(TextColor.fromRgb(0x00AA00));
+                            case '3' -> currentStyle.withColor(TextColor.fromRgb(0x00AAAA));
+                            case '4' -> currentStyle.withColor(TextColor.fromRgb(0xAA0000));
+                            case '5' -> currentStyle.withColor(TextColor.fromRgb(0xAA00AA));
+                            case '6' -> currentStyle.withColor(TextColor.fromRgb(0xFFAA00));
+                            case '7' -> currentStyle.withColor(TextColor.fromRgb(0xAAAAAA));
+                            case '8' -> currentStyle.withColor(TextColor.fromRgb(0x555555));
+                            case '9' -> currentStyle.withColor(TextColor.fromRgb(0x5555FF));
+                            case 'a' -> currentStyle.withColor(TextColor.fromRgb(0x55FF55));
+                            case 'b' -> currentStyle.withColor(TextColor.fromRgb(0x55FFFF));
+                            case 'c' -> currentStyle.withColor(TextColor.fromRgb(0xFF5555));
+                            case 'd' -> currentStyle.withColor(TextColor.fromRgb(0xFF55FF));
+                            case 'e' -> currentStyle.withColor(TextColor.fromRgb(0xFFFF55));
+                            case 'f' -> currentStyle.withColor(TextColor.fromRgb(0xFFFFFF));
+                            case 'l' -> currentStyle.withBold(true);
+                            case 'o' -> currentStyle.withItalic(true);
+                            case 'n' -> currentStyle.withUnderlined(true);
+                            case 'm' -> currentStyle.withStrikethrough(true);
+                            case 'k' -> currentStyle.withObfuscated(true);
+                            case 'r' -> Style.EMPTY;
+                            default -> currentStyle;
+                        };
+                    } else {
+                        seg.append(ch);
+                    }
+                }
+                if (seg.length() > 0) result.append(Component.literal(seg.toString()).setStyle(currentStyle));
+                return result;
+            } else if (profile.useManualFormatting) {
                 return WorldRenderEventHandler.parseFormattedText(
-                        NamedLootClient.CONFIG.textFormat,
-                        previewItem,
-                        String.valueOf(previewItem.getCount()));
+                        profile.textFormat, previewItem, String.valueOf(previewItem.getCount()), profile);
             } else {
-                // For automatic coloring, use the same formatting method
                 return WorldRenderEventHandler.createAutomaticFormattedText(
-                        previewItem,
-                        String.valueOf(previewItem.getCount()));
+                        previewItem, String.valueOf(previewItem.getCount()), profile);
             }
         }
     }
