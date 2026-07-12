@@ -327,7 +327,7 @@ public class WorldRenderEventHandler {
         // Render details if enabled and there are details to show
         if (shouldShowDetails && !details.isEmpty()) { // Check details.isEmpty() to prevent drawing empty space
             float yOffset = 0;
-            int detailColor = 0xAAAAAA;
+            int detailColor = 0xFFAAAAAA;
 
             for (Text detail : details) {
                 textRenderer.draw(
