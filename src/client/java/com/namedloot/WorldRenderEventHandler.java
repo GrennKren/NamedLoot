@@ -135,7 +135,7 @@ public class WorldRenderEventHandler {
         if (shouldShowDetails && config.showDetailsOnlyOnHover) shouldShowDetails = isPlayerLookingAt(client, entity, config);
         List<Component> details = new ArrayList<>();
         if (shouldShowDetails) {
-            ItemEnchantments enchantments = entity.getItem().getEnchantments();
+            ItemEnchantments enchantments = getAllEnchantments(entity.getItem());
             for (Holder<Enchantment> enchantmentEntry : enchantments.keySet()) {
                 int level = enchantments.getLevel(enchantmentEntry);
                 details.add(Enchantment.getFullname(enchantmentEntry, level));
@@ -170,6 +170,15 @@ public class WorldRenderEventHandler {
         matrices.popPose();
     }
 
+
+    private static ItemEnchantments getAllEnchantments(ItemStack stack) {
+        ItemEnchantments ench = stack.getEnchantments();
+        if (ench.isEmpty()) {
+            ench = stack.getOrDefault(net.minecraft.core.component.DataComponents.STORED_ENCHANTMENTS, ItemEnchantments.EMPTY);
+        }
+        return ench;
+    }
+
     private static boolean checkCondition(NamedLootConfig.AdvancedRule rule, ItemStack stack, String name, int count) {
         if (rule.value == null) rule.value = "";
         if (rule.value2 == null) rule.value2 = "";
@@ -183,7 +192,7 @@ public class WorldRenderEventHandler {
                 String needle = rule.value.toLowerCase().trim();
                 int minLevel = -1;
                 if (!rule.value2.trim().isEmpty()) { try { minLevel = Integer.parseInt(rule.value2.trim()); } catch (NumberFormatException e) { minLevel = -1; } }
-                ItemEnchantments enchants = stack.getEnchantments();
+                ItemEnchantments enchants = getAllEnchantments(stack);
                 for (Holder<Enchantment> entry : enchants.keySet()) {
                     boolean nameMatch = needle.isEmpty();
                     if (!nameMatch) {
@@ -199,7 +208,7 @@ public class WorldRenderEventHandler {
             case "Has Enchantment": {
                 if (rule.value.isEmpty()) return false;
                 String needle = rule.value.toLowerCase();
-                ItemEnchantments enchants = stack.getEnchantments();
+                ItemEnchantments enchants = getAllEnchantments(stack);
                 for (Holder<Enchantment> entry : enchants.keySet()) {
                     String id = entry.unwrapKey().map(k -> k.identifier().toString()).orElse("");
                     if (id.toLowerCase().contains(needle)) return true;
@@ -210,11 +219,11 @@ public class WorldRenderEventHandler {
             }
             case "Enchant Level >=": {
                 int level; try { level = Integer.parseInt(rule.value); } catch (NumberFormatException e) { return false; }
-                ItemEnchantments enchants = stack.getEnchantments();
+                ItemEnchantments enchants = getAllEnchantments(stack);
                 for (Holder<Enchantment> entry : enchants.keySet()) { if (enchants.getLevel(entry) >= level) return true; }
                 return false;
             }
-            case "Has Any Enchantment": return !stack.getEnchantments().isEmpty();
+            case "Has Any Enchantment": return !getAllEnchantments(stack).isEmpty();
             case "Rarity Is": { if (rule.value.isEmpty()) return false; try { Rarity r = Rarity.valueOf(rule.value.toUpperCase()); return stack.getRarity() == r; } catch (IllegalArgumentException e) { return false; } }
             case "Item ID Is": { if (rule.value.isEmpty()) return false; return BuiltInRegistries.ITEM.getKey(stack.getItem()).toString().equalsIgnoreCase(rule.value); }
             case "Item ID Contains": { if (rule.value.isEmpty()) return false; return BuiltInRegistries.ITEM.getKey(stack.getItem()).toString().toLowerCase().contains(rule.value.toLowerCase()); }
