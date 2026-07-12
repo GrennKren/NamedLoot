@@ -1,5 +1,6 @@
 package com.namedloot;
 
+import com.namedloot.config.NamedLootConfig;
 import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.font.TextRenderer;
@@ -10,6 +11,8 @@ import net.minecraft.client.util.math.MatrixStack;
 import net.minecraft.enchantment.Enchantment;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.item.ItemStack;
+import net.minecraft.registry.Registries;
+import net.minecraft.registry.entry.RegistryEntry;
 import net.minecraft.text.MutableText;
 import net.minecraft.text.Style;
 import net.minecraft.text.Text;
@@ -24,7 +27,6 @@ import net.minecraft.enchantment.EnchantmentHelper;
 
 import java.util.*;
 
-import net.minecraft.registry.entry.RegistryEntry;
 import net.minecraft.world.RaycastContext;
 import org.joml.Matrix4f;
 
@@ -40,6 +42,14 @@ public class WorldRenderEventHandler {
                 return;
             }
 
+            // Defensive: make sure we always have an active profile.
+            NamedLootConfig.Profile cfg = NamedLootClient.activeProfile;
+            if (cfg == null) {
+                cfg = NamedLootClient.CONFIG.getDefaultProfile();
+                NamedLootClient.activeProfile = cfg;
+            }
+            final NamedLootConfig.Profile config = cfg;
+
             // Get all item entities within range
             List<ItemEntity> itemEntitiesToRender = new ArrayList<>();
 
@@ -48,29 +58,28 @@ public class WorldRenderEventHandler {
                     // Use a box around the camera to find item entities
                     new Box(client.gameRenderer.getCamera().getBlockPos()).expand(
                             // Use max distance from config, or default to 64 blocks
-                            NamedLootClient.CONFIG.displayDistance > 0 ?
-                                    NamedLootClient.CONFIG.displayDistance : 64),
+                            config.displayDistance > 0 ?
+                                    config.displayDistance : 64),
                     // Simple predicate that accepts all item entities
                     itemEntity -> true)) {
 
                 // Apply distance check if needed
-                if (NamedLootClient.CONFIG.displayDistance > 0) {
+                if (config.displayDistance > 0) {
                     double distance = client.gameRenderer.getCamera().getPos().distanceTo(entity.getPos());
-                    if (distance > NamedLootClient.CONFIG.displayDistance) {
+                    if (distance > config.displayDistance) {
                         continue;
                     }
                 }
 
                 // If showNameOnHover is enabled, check if the player is looking at this entity
-                if (NamedLootClient.CONFIG.showNameOnHover) {
-                    if (isPlayerLookingAt(client, entity)) {
+                if (config.showNameOnHover) {
+                    if (isPlayerLookingAt(client, entity, config)) {
                         itemEntitiesToRender.add(entity);
                     }
                 } else {
                     // Normal behavior - add all items
                     itemEntitiesToRender.add(entity);
                 }
-
             }
 
             // Skip if no entities to render
@@ -85,15 +94,21 @@ public class WorldRenderEventHandler {
             TextRenderer textRenderer = client.textRenderer;
             VertexConsumerProvider.Immediate immediate = client.getBufferBuilders().getEntityVertexConsumers();
 
+            Vec3d cameraPos = client.gameRenderer.getCamera().getPos();
+
+            // Fix z position
+            itemEntitiesToRender.sort(Comparator.comparingDouble(
+                    entity -> -entity.getPos().distanceTo(cameraPos)
+            ));
 
             // Render all item name tags
             for (ItemEntity entity : itemEntitiesToRender) {
-                renderItemNameTag(entity, matrices, immediate, client, textRenderer, tickDelta);
+                renderItemNameTag(entity, matrices, immediate, client, textRenderer, tickDelta, config);
             }
         });
     }
 
-    private static boolean isPlayerLookingAt(MinecraftClient client, ItemEntity entity) {
+    private static boolean isPlayerLookingAt(MinecraftClient client, ItemEntity entity, NamedLootConfig.Profile config) {
         // Get the entity's position and bounding box
         Vec3d entityPos = entity.getPos();
         Box entityBox = entity.getBoundingBox();
@@ -106,9 +121,9 @@ public class WorldRenderEventHandler {
         // Determine the reach distance for hover detection
         double reachDistance;
 
-        if (NamedLootClient.CONFIG.displayDistance > 0) {
+        if (config.displayDistance > 0) {
             // If displayDistance is set, use it as the maximum hover distance
-            reachDistance = NamedLootClient.CONFIG.displayDistance;
+            reachDistance = config.displayDistance;
         } else {
             // If displayDistance is 0 (unlimited), use a reasonable hover distance
             reachDistance = 32.0;
@@ -151,27 +166,76 @@ public class WorldRenderEventHandler {
     private static void renderItemNameTag(ItemEntity entity, MatrixStack matrices,
                                           VertexConsumerProvider vertexConsumers,
                                           MinecraftClient client, TextRenderer textRenderer,
-                                          float tickDelta) {
+                                          float tickDelta, NamedLootConfig.Profile config) {
         if(matrices == null) {
             return;
         }
-        // Get item count
-        int count = entity.getStack().getCount();
-        String countText = String.valueOf(count);
+        MutableText formattedText = null;
+        ItemStack stack = entity.getStack();
+        String name = stack.getName().getString();
+        int count = stack.getCount();
+        List<NamedLootConfig.AdvancedRule> rules = config.advancedRules;
 
-        // Create formatted text based on whether we're using manual formatting or automatic coloring
-        MutableText formattedText;
+        boolean advancedRuleApplied = false; // Flag to indicate if an advanced rule was applied
 
-        if (NamedLootClient.CONFIG.useManualFormatting) {
-            // Use manual formatting with & codes
-            formattedText = parseFormattedText(NamedLootClient.CONFIG.textFormat, entity.getStack(), countText);
-        } else {
-            // Use our custom styling
-            formattedText = createAutomaticFormattedText(entity.getStack(), countText);
+        // 1. First, try to match and apply Advanced Rules
+        int i = 0;
+        while (i < rules.size()) {
+            NamedLootConfig.AdvancedRule leader = rules.get(i);
+            // We still need to check ruleEnabled for the leader to apply its format
+            // If the leader rule itself is disabled, we skip this whole group for formatting purposes.
+            // However, we still need to process subsequent chained conditions to find the start of the next group.
+            if (!leader.ruleEnabled) {
+                int nextGroupStartIndex = i + 1;
+                while (nextGroupStartIndex < rules.size() && (rules.get(nextGroupStartIndex).textFormat == null || rules.get(nextGroupStartIndex).textFormat.isEmpty())) {
+                    nextGroupStartIndex++; // Skip chained conditions of a disabled leader
+                }
+                i = nextGroupStartIndex;
+                continue; // Move to the next potential rule group
+            }
+
+            List<NamedLootConfig.AdvancedRule> groupConditions = new ArrayList<>();
+            groupConditions.add(leader);
+            int nextIndex = i + 1;
+            while (nextIndex < rules.size() && (rules.get(nextIndex).textFormat == null || rules.get(nextIndex).textFormat.isEmpty())) {
+                groupConditions.add(rules.get(nextIndex));
+                nextIndex++;
+            }
+
+            boolean allConditionsMet = true;
+            for (NamedLootConfig.AdvancedRule condition : groupConditions) {
+                if (!checkCondition(condition, stack, name, count)) {
+                    allConditionsMet = false;
+                    break;
+                }
+            }
+
+            if (allConditionsMet) {
+                // If a rule matches AND is enabled, use its formatting and mark as applied
+                formattedText = parseFormattedText(leader.textFormat, stack, String.valueOf(count), config);
+                advancedRuleApplied = true;
+                break; // Found a matching rule, stop checking
+            }
+
+            i = nextIndex;
         }
 
-        // Rest of the method remains unchanged
-        // Setup for rendering
+        // 2. If no Advanced Rule was applied, then fall back to Default/Automatic based on global 'enabled' flag
+        if (!advancedRuleApplied) {
+            // Check the profile's 'enabled' flag BEFORE applying default/automatic formatting
+            if (!config.enabled) {
+                return; // If profile disabled AND no advanced rule applied, do not render anything.
+            }
+
+            // Normal fallback to default/automatic if profile is enabled
+            if (config.useManualFormatting) {
+                formattedText = parseFormattedText(config.textFormat, stack, String.valueOf(count), config);
+            } else {
+                formattedText = createAutomaticFormattedText(stack, String.valueOf(count), config);
+            }
+        }
+
+
         matrices.push();
 
         // Use getLerpedPos for smoother interpolation
@@ -181,7 +245,7 @@ public class WorldRenderEventHandler {
         Vec3d cameraPos = client.gameRenderer.getCamera().getPos();
         matrices.translate(
                 interpolatedPos.x - cameraPos.x,
-                interpolatedPos.y - cameraPos.y + entity.getHeight() + NamedLootClient.CONFIG.verticalOffset,
+                interpolatedPos.y - cameraPos.y + entity.getHeight() + config.verticalOffset,
                 interpolatedPos.z - cameraPos.z
         );
 
@@ -197,17 +261,22 @@ public class WorldRenderEventHandler {
 
         float textOffset = -textRenderer.getWidth(formattedText) / 2.0F;
 
-        // Check for detail visibility based on hover option
-        boolean shouldShowDetails = NamedLootClient.CONFIG.showDetails;
+        // Check for detail visibility based on hover option and profile/rule enablement
+        boolean shouldShowDetails = false;
+        if (advancedRuleApplied) {
+            shouldShowDetails = config.showDetails; // For advanced rules, fall back to profile showDetails
+        } else if (config.enabled) { // Only if profile enabled
+            shouldShowDetails = config.showDetails;
+        }
 
-        // If details should only be shown on hover, check if the player is looking at this entity
-        if (shouldShowDetails && NamedLootClient.CONFIG.showDetailsOnlyOnHover) {
-            shouldShowDetails = isPlayerLookingAt(client, entity);
+        // If showDetailsOnlyOnHover is enabled, check if the player is looking at this entity
+        if (shouldShowDetails && config.showDetailsOnlyOnHover) {
+            shouldShowDetails = isPlayerLookingAt(client, entity, config);
         }
 
         // Get enchantment details if needed
         List<Text> details = new ArrayList<>();
-        if (shouldShowDetails) {
+        if (shouldShowDetails) { // Only attempt to get enchantments if details should be shown
             Set<RegistryEntry<Enchantment>> enchantmentEntries = EnchantmentHelper.getEnchantments(entity.getStack()).getEnchantments();
             for (RegistryEntry<Enchantment> enchantmentEntry : enchantmentEntries) {
                 int level = EnchantmentHelper.getEnchantments(entity.getStack()).getLevel(enchantmentEntry);
@@ -220,23 +289,23 @@ public class WorldRenderEventHandler {
         textRenderer.draw(
                 formattedText,
                 textOffset,
-                NamedLootClient.CONFIG.showDetails && !details.isEmpty() ? -(details.size() * 10) - 10 : 0,
+                shouldShowDetails && !details.isEmpty() ? -(details.size() * 10) - 10 : 0, // Adjust Y if details present
                 0xFFFFFFFF, // Full brightness
                 false,
                 matrices.peek().getPositionMatrix(),
                 vertexConsumers,
-                NamedLootClient.CONFIG.useSeeThrough ?
+                config.useSeeThrough ?
                         TextRenderer.TextLayerType.SEE_THROUGH :
                         TextRenderer.TextLayerType.NORMAL,
-                NamedLootClient.CONFIG.useBackgroundColor ?
-                        NamedLootClient.CONFIG.backgroundColor :
+                config.useBackgroundColor ?
+                        config.backgroundColor :
                         0x00000000, // Background color if enabled, otherwise transparent
                 0xF000F0 // Full brightness light
         );
 
-        // Draw details background if needed
-        if (NamedLootClient.CONFIG.showDetails && !details.isEmpty()) {
-            if (NamedLootClient.CONFIG.useBackgroundColor && NamedLootClient.CONFIG.useDetailBackgroundBox) {
+        // Draw details background if needed, only if details should be shown
+        if (shouldShowDetails && !details.isEmpty()) {
+            if (config.useBackgroundColor && config.useDetailBackgroundBox) {
                 int lineHeight = 10;
                 int padding = 2;
 
@@ -251,12 +320,12 @@ public class WorldRenderEventHandler {
                 float height  = yOffset + (details.size() * lineHeight) + padding;
 
                 drawBackgroundBox(matrices, vertexConsumers, xOffset, yOffset, width, height,
-                        NamedLootClient.CONFIG.detailBackgroundColor, NamedLootClient.CONFIG.useSeeThrough);
+                        config.detailBackgroundColor, config.useSeeThrough);
             }
         }
 
-        // Render details if enabled
-        if (NamedLootClient.CONFIG.showDetails && EnchantmentHelper.hasEnchantments(entity.getStack())) {
+        // Render details if enabled and there are details to show
+        if (shouldShowDetails && !details.isEmpty()) { // Check details.isEmpty() to prevent drawing empty space
             float yOffset = 0;
             int detailColor = 0xAAAAAA;
 
@@ -269,19 +338,132 @@ public class WorldRenderEventHandler {
                         false,
                         matrices.peek().getPositionMatrix(),
                         vertexConsumers,
-                        NamedLootClient.CONFIG.useSeeThrough ?
+                        config.useSeeThrough ?
                                 TextRenderer.TextLayerType.SEE_THROUGH :
                                 TextRenderer.TextLayerType.NORMAL,
                         // Use detail background color if background enabled and not using box style
-                        (NamedLootClient.CONFIG.useBackgroundColor && !NamedLootClient.CONFIG.useDetailBackgroundBox) ?
-                                NamedLootClient.CONFIG.detailBackgroundColor : 0x00000000,
+                        (config.useBackgroundColor && !config.useDetailBackgroundBox) ?
+                                config.detailBackgroundColor : 0x00000000,
                         0xF000F0
                 );
                 yOffset += 10;
             }
         }
-
         matrices.pop();
+    }
+
+    /**
+     * Evaluate a single condition against an item stack.
+     *
+     * <p>Supported conditions:</p>
+     * <ul>
+     *   <li>{@code "Contains"} – name contains value (case-insensitive)</li>
+     *   <li>{@code "Count <"}, {@code "Count >"}, {@code "Count ="}</li>
+     *   <li>{@code "Has Enchantment (with Level)"} – item has an enchantment
+     *       matching {@code value} (by id or display name). If {@code value2}
+     *       is set, the enchantment level must be &gt;= value2. Both fields
+     *       optional: empty value = any enchantment, empty value2 = any level.</li>
+     *   <li>{@code "Has Any Enchantment"} – item has at least one enchantment</li>
+     *   <li>{@code "Rarity Is"} – rarity matches value (COMMON/UNCOMMON/RARE/EPIC)</li>
+     *   <li>{@code "Item ID Is"} – exact item id equals value (e.g. minecraft:diamond)</li>
+     *   <li>{@code "Item ID Contains"} – item id contains value (case-insensitive)</li>
+     * </ul>
+     */
+    private static boolean checkCondition(NamedLootConfig.AdvancedRule rule, ItemStack stack, String name, int count) {
+        // Empty values never match (prevents accidental catch-alls).
+        if (rule.value == null) rule.value = "";
+        if (rule.value2 == null) rule.value2 = "";
+        if (rule.condition == null) rule.condition = "Contains";
+
+        switch (rule.condition) {
+            case "Contains":
+                if (rule.value.isEmpty()) return false;
+                return name.toLowerCase().contains(rule.value.toLowerCase());
+            case "Count <":
+                try { return count < Integer.parseInt(rule.value); }
+                catch (NumberFormatException e) { return false; }
+            case "Count >":
+                try { return count > Integer.parseInt(rule.value); }
+                catch (NumberFormatException e) { return false; }
+            case "Count =":
+                try { return count == Integer.parseInt(rule.value); }
+                catch (NumberFormatException e) { return false; }
+            case "Has Enchantment (with Level)": {
+                // value = enchantment name/id (optional, empty = any)
+                // value2 = min level (optional, empty = any level)
+                String needle = rule.value.toLowerCase().trim();
+                int minLevel = -1;
+                if (!rule.value2.trim().isEmpty()) {
+                    try { minLevel = Integer.parseInt(rule.value2.trim()); }
+                    catch (NumberFormatException e) { minLevel = -1; }
+                }
+                var enchants = EnchantmentHelper.getEnchantments(stack);
+                for (RegistryEntry<Enchantment> entry : enchants.getEnchantments()) {
+                    // Check enchantment name match (if needle specified)
+                    boolean nameMatch = needle.isEmpty();
+                    if (!nameMatch) {
+                        String id = entry.getIdAsString();
+                        if (id != null && id.toLowerCase().contains(needle)) nameMatch = true;
+                        if (!nameMatch) {
+                            String display = Enchantment.getName(entry, enchants.getLevel(entry)).getString();
+                            if (display != null && display.toLowerCase().contains(needle)) nameMatch = true;
+                        }
+                    }
+                    if (!nameMatch) continue;
+                    // Check level match (if minLevel specified)
+                    if (minLevel < 0 || enchants.getLevel(entry) >= minLevel) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            // Legacy conditions (auto-migrated or old configs) — still supported
+            case "Has Enchantment": {
+                if (rule.value.isEmpty()) return false;
+                String needle = rule.value.toLowerCase();
+                var enchants = EnchantmentHelper.getEnchantments(stack);
+                for (RegistryEntry<Enchantment> entry : enchants.getEnchantments()) {
+                    String id = entry.getIdAsString();
+                    if (id != null && id.toLowerCase().contains(needle)) return true;
+                    String display = Enchantment.getName(entry, enchants.getLevel(entry)).getString();
+                    if (display != null && display.toLowerCase().contains(needle)) return true;
+                }
+                return false;
+            }
+            case "Enchant Level >=": {
+                int level;
+                try { level = Integer.parseInt(rule.value); }
+                catch (NumberFormatException e) { return false; }
+                var enchants = EnchantmentHelper.getEnchantments(stack);
+                for (RegistryEntry<Enchantment> entry : enchants.getEnchantments()) {
+                    if (enchants.getLevel(entry) >= level) return true;
+                }
+                return false;
+            }
+            case "Has Any Enchantment": {
+                return !EnchantmentHelper.getEnchantments(stack).isEmpty();
+            }
+            case "Rarity Is": {
+                if (rule.value.isEmpty()) return false;
+                try {
+                    Rarity r = Rarity.valueOf(rule.value.toUpperCase());
+                    return stack.getRarity() == r;
+                } catch (IllegalArgumentException e) {
+                    return false;
+                }
+            }
+            case "Item ID Is": {
+                if (rule.value.isEmpty()) return false;
+                String id = Registries.ITEM.getId(stack.getItem()).toString();
+                return id.equalsIgnoreCase(rule.value);
+            }
+            case "Item ID Contains": {
+                if (rule.value.isEmpty()) return false;
+                String id = Registries.ITEM.getId(stack.getItem()).toString();
+                return id.toLowerCase().contains(rule.value.toLowerCase());
+            }
+        }
+        return false;
     }
 
 
@@ -304,19 +486,24 @@ public class WorldRenderEventHandler {
     }
 
     public static MutableText createAutomaticFormattedText(ItemStack itemStack, String countText) {
+        return createAutomaticFormattedText(itemStack, countText, NamedLootClient.activeProfile);
+    }
+
+    public static MutableText createAutomaticFormattedText(ItemStack itemStack, String countText, NamedLootConfig.Profile config) {
+        if (config == null) config = NamedLootClient.CONFIG.getDefaultProfile();
         MutableText formattedText = Text.literal("");
-        String format = NamedLootClient.CONFIG.textFormat;
+        String format = config.textFormat;
 
         // Set name color from configuration (will be used if conditions are not met)
-        int configNameRed = (int)(NamedLootClient.CONFIG.nameRed * 255);
-        int configNameGreen = (int)(NamedLootClient.CONFIG.nameGreen * 255);
-        int configNameBlue = (int)(NamedLootClient.CONFIG.nameBlue * 255);
+        int configNameRed = (int)(config.nameRed * 255);
+        int configNameGreen = (int)(config.nameGreen * 255);
+        int configNameBlue = (int)(config.nameBlue * 255);
         int configNameColor = (configNameRed << 16) | (configNameGreen << 8) | configNameBlue;
 
         // Set count color
-        int countRed = (int)(NamedLootClient.CONFIG.countRed * 255);
-        int countGreen = (int)(NamedLootClient.CONFIG.countGreen * 255);
-        int countBlue = (int)(NamedLootClient.CONFIG.countBlue * 255);
+        int countRed = (int)(config.countRed * 255);
+        int countGreen = (int)(config.countGreen * 255);
+        int countBlue = (int)(config.countBlue * 255);
         int countColor = (countRed << 16) | (countGreen << 8) | countBlue;
 
         int currentIndex = 0;
@@ -324,7 +511,6 @@ public class WorldRenderEventHandler {
             int nameIndex = format.indexOf("{name}", currentIndex);
             int countIndex = format.indexOf("{count}", currentIndex);
 
-            // Determine the nearest placeholder
             int nextPlaceholderIndex = -1;
             String placeholderType = null;
 
@@ -347,47 +533,39 @@ public class WorldRenderEventHandler {
                 formattedText.append(Text.literal(format.substring(currentIndex, nextPlaceholderIndex)));
             }
 
-            // Process placeholder
             if ("name".equals(placeholderType)) {
-                // Handle {name} placeholder
-                if (!NamedLootClient.CONFIG.overrideItemColors) {
+                if (!config.overrideItemColors) {
                     TextColor existingColor = itemStack.getName().getStyle().getColor();
                     boolean isCommon = itemStack.getRarity().equals(Rarity.COMMON);
 
-                    // Logic: If the item name has a built-in color (not null/white) OR rarity is NOT COMMON,
-                    // use getFormattedName (maintaining built-in color and style)
                     if (existingColor != null && existingColor != TextColor.fromFormatting(Formatting.WHITE) || !isCommon) {
                         formattedText.append(itemStack.getFormattedName());
                     } else {
-                        // If there is no built-in color (or white) AND rarity is COMMON,
-                        // use plain name with style from configuration
                         String plainName = itemStack.getName().getString();
                         Style nameStyle = Style.EMPTY.withColor(configNameColor);
-                        if (NamedLootClient.CONFIG.nameBold) nameStyle = nameStyle.withBold(true);
-                        if (NamedLootClient.CONFIG.nameItalic) nameStyle = nameStyle.withItalic(true);
-                        if (NamedLootClient.CONFIG.nameUnderline) nameStyle = nameStyle.withUnderline(true);
-                        if (NamedLootClient.CONFIG.nameStrikethrough) nameStyle = nameStyle.withStrikethrough(true);
+                        if (config.nameBold) nameStyle = nameStyle.withBold(true);
+                        if (config.nameItalic) nameStyle = nameStyle.withItalic(true);
+                        if (config.nameUnderline) nameStyle = nameStyle.withUnderline(true);
+                        if (config.nameStrikethrough) nameStyle = nameStyle.withStrikethrough(true);
                         formattedText.append(Text.literal(plainName).setStyle(nameStyle));
                     }
                 } else {
-                    // If override is active, always use plain name with style from configuration
                     String plainName = itemStack.getName().getString();
                     Style nameStyle = Style.EMPTY.withColor(configNameColor);
-                    if (NamedLootClient.CONFIG.nameBold) nameStyle = nameStyle.withBold(true);
-                    if (NamedLootClient.CONFIG.nameItalic) nameStyle = nameStyle.withItalic(true);
-                    if (NamedLootClient.CONFIG.nameUnderline) nameStyle = nameStyle.withUnderline(true);
-                    if (NamedLootClient.CONFIG.nameStrikethrough) nameStyle = nameStyle.withStrikethrough(true);
+                    if (config.nameBold) nameStyle = nameStyle.withBold(true);
+                    if (config.nameItalic) nameStyle = nameStyle.withItalic(true);
+                    if (config.nameUnderline) nameStyle = nameStyle.withUnderline(true);
+                    if (config.nameStrikethrough) nameStyle = nameStyle.withStrikethrough(true);
                     formattedText.append(Text.literal(plainName).setStyle(nameStyle));
                 }
                 currentIndex = nextPlaceholderIndex + "{name}".length();
-
             } else {
-                // Handle {count} placeholder
+                // count
                 Style countStyle = Style.EMPTY.withColor(countColor);
-                if (NamedLootClient.CONFIG.countBold) countStyle = countStyle.withBold(true);
-                if (NamedLootClient.CONFIG.countItalic) countStyle = countStyle.withItalic(true);
-                if (NamedLootClient.CONFIG.countUnderline) countStyle = countStyle.withUnderline(true);
-                if (NamedLootClient.CONFIG.countStrikethrough) countStyle = countStyle.withStrikethrough(true);
+                if (config.countBold) countStyle = countStyle.withBold(true);
+                if (config.countItalic) countStyle = countStyle.withItalic(true);
+                if (config.countUnderline) countStyle = countStyle.withUnderline(true);
+                if (config.countStrikethrough) countStyle = countStyle.withStrikethrough(true);
                 formattedText.append(Text.literal(countText).setStyle(countStyle));
                 currentIndex = nextPlaceholderIndex + "{count}".length();
             }
@@ -397,6 +575,11 @@ public class WorldRenderEventHandler {
     }
 
     public static MutableText parseFormattedText(String format, ItemStack itemStack, String countText) {
+        return parseFormattedText(format, itemStack, countText, NamedLootClient.activeProfile);
+    }
+
+    public static MutableText parseFormattedText(String format, ItemStack itemStack, String countText, NamedLootConfig.Profile config) {
+        if (config == null) config = NamedLootClient.CONFIG.getDefaultProfile();
         MutableText result = Text.literal("");
         Style currentStyle = Style.EMPTY;
         StringBuilder currentSegment = new StringBuilder();
@@ -420,13 +603,12 @@ public class WorldRenderEventHandler {
                 if (placeholderEnd != -1) {
                     String placeholder = format.substring(i, placeholderEnd + 1);
 
-                    // Handle placeholder
                     if (placeholder.equals("{name}")) {
                         result.append(Text.literal(currentSegment.toString()).setStyle(currentStyle));
                         currentSegment.setLength(0);
 
                         MutableText nameText;
-                        if (!NamedLootClient.CONFIG.overrideItemColors &&
+                        if (!config.overrideItemColors &&
                                 (itemStack.getName().getStyle().getColor() != null ||
                                         !itemStack.getRarity().equals(Rarity.COMMON))) {
                             nameText = itemStack.getFormattedName().copy();
@@ -475,6 +657,7 @@ public class WorldRenderEventHandler {
             case 'd' -> currentStyle.withColor(TextColor.fromRgb(0xFF55FF));
             case 'e' -> currentStyle.withColor(TextColor.fromRgb(0xFFFF55));
             case 'f' -> currentStyle.withColor(TextColor.fromRgb(0xFFFFFF));
+            case 'k' -> currentStyle.withObfuscated(true);
             case 'l' -> currentStyle.withBold(true);
             case 'm' -> currentStyle.withStrikethrough(true);
             case 'n' -> currentStyle.withUnderline(true);

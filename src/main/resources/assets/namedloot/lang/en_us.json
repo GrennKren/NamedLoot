@@ -4,6 +4,10 @@
   "options.namedloot.section.general": "General Settings",
   "options.namedloot.section.display": "Display Options",
   "options.namedloot.section.formatting": "Text Format & Style",
+  "options.namedloot.section.advanced_rules": "Advanced Rules",
+  "options.namedloot.section.profiles": "Profile Management",
+  "options.namedloot.section.current_binding": "Current World / Server Binding",
+  "options.namedloot.section.all_bindings": "All Bindings",
 
   "options.namedloot.vertical_offset": "Vertical Offset: %s",
   "options.namedloot.display_distance": "Display Distance: %s",
@@ -46,6 +50,25 @@
   "options.namedloot.detail_background_type": "Enchantment Details Style:",
   "options.namedloot.detail_background_opacity": "Enchantment Details Background Opacity:",
 
+  "options.namedloot.add_rules": "Add Rules",
+  "options.namedloot.no_rules_help": "Click 'Add Rules' to create your first custom rule.",
+  "options.namedloot.condition": "Condition:",
+  "options.namedloot.rule_value": "Value:",
+  "options.namedloot.rule_format": "Format:",
+  "options.namedloot.add_condition": "+ Add Condition",
+  "options.namedloot.condition_and": "AND",
+
+  "options.namedloot.editing_profile": "Editing Profile:",
+  "options.namedloot.new_profile_name": "New Profile Name:",
+  "options.namedloot.add_profile": "+ Add",
+  "options.namedloot.profiles_list": "Profiles",
+  "options.namedloot.default_profile": "Default Profile (used when no binding matches):",
+  "options.namedloot.current_world": "Current World / Server:",
+  "options.namedloot.bound_to": "Bound to:",
+  "options.namedloot.clear_binding": "Clear Binding (use default)",
+  "options.namedloot.not_in_world_hint": "Join a world or server to bind a profile to it.",
+  "options.namedloot.no_bindings": "No bindings yet.",
+
   "options.namedloot.color_code.black": "Black",
   "options.namedloot.color_code.dark_blue": "Dark Blue",
   "options.namedloot.color_code.dark_green": "Dark Green",
@@ -67,5 +90,23 @@
   "options.namedloot.format_code.italic": "Italic",
   "options.namedloot.format_code.underline": "Underline",
   "options.namedloot.format_code.strikethrough": "Strikethrough",
-  "options.namedloot.format_code.reset": "Reset"
+  "options.namedloot.format_code.reset": "Reset",
+
+  "options.namedloot.tooltip.name_match": "Matches item names (case-insensitive contains)",
+  "options.namedloot.tooltip.count_less": "Matches items with count less than value",
+  "options.namedloot.tooltip.count_more": "Matches items with count greater than value",
+  "options.namedloot.tooltip.count_equal": "Matches items with count equal to value",
+  "options.namedloot.tooltip.remove_condition": "Removes this specific condition from the rule group",
+  "options.namedloot.tooltip.add_condition": "Adds another AND condition to this rule group",
+  "options.namedloot.tooltip.reset_format": "Resets the format for this rule to default",
+  "options.namedloot.tooltip.rule_enabled": "Enable or disable this rule group entirely",
+  "options.namedloot.tooltip.mod_enabled": "Turn NamedLoot on or off for this profile",
+  "options.namedloot.tooltip.condition_cycle": "Click to cycle through all condition types",
+  "options.namedloot.tooltip.editing_profile": "Click to cycle through your profiles and edit a different one",
+  "options.namedloot.tooltip.default_profile": "Profile used when no world/server binding matches",
+  "options.namedloot.tooltip.bind_cycle": "Click to cycle: (default) -> Profile 1 -> Profile 2 -> ...",
+  "options.namedloot.tooltip.delete_profile": "Delete this profile (the built-in Default cannot be deleted)",
+
+  "options.namedloot.mod_enabled": "Enable Mod (this profile)",
+  "options.namedloot.rule_enabled": "Enable Rule"
 }
