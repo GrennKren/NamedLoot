@@ -1,10 +1,13 @@
 package com.namedloot;
 
 import com.namedloot.config.NamedLootConfig;
+import net.fabricmc.fabric.api.client.rendering.v1.SubmitRenderPhases;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderContext;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
+import net.minecraft.client.renderer.feature.TextFeatureRenderer;
+import org.joml.Matrix4f;
 import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.util.Mth;
 import net.minecraft.core.Holder;
@@ -35,12 +38,16 @@ public class WorldRenderEventHandler {
         LevelRenderEvents.COLLECT_SUBMITS.register(WorldRenderEventHandler::submitNameTags);
     }
 
-    // TODO(26.3): the 26.2 branch put this text into the "afterTerrain" phase so water is not cut out behind the
-    // label (classic transparency). TextFeatureRenderer.Submit was reworked in 26.3 (fields merged into `content`),
-    // so this uses the vanilla submit again. With improved transparency (OIT) vanilla routes texts to oitTranslucent.
     private static void submitText(LevelRenderContext context, com.mojang.blaze3d.vertex.PoseStack matrices, float x, float y,
                                    FormattedCharSequence text, boolean dropShadow, Font.DisplayMode mode,
                                    int light, int color, int backgroundColor, int outlineColor) {
+        if (mode == Font.DisplayMode.NORMAL && (backgroundColor >>> 24) != 0) {
+            // background only: same text with an (almost) invisible colour; the font draws the background behind it
+            TextFeatureRenderer.Content content = new TextFeatureRenderer.Content.Text(x, y, text, false, 0x01FFFFFF, backgroundColor, 0);
+            context.submitNodeCollector().submitCustom(SubmitRenderPhases.AFTER_TERRAIN,
+                    new TextFeatureRenderer.Submit(new Matrix4f(matrices.last().pose()), mode, light, content));
+            backgroundColor = 0;
+        }
         context.submitNodeCollector().submitText(matrices, x, y, text, dropShadow, mode, light, color, backgroundColor, outlineColor);
     }
 
