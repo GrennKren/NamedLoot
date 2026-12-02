@@ -29,7 +29,15 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
 
 public class WorldRenderEventHandler {
-    
+    /**
+     * Submits must be made in COLLECT_SUBMITS: FeatureRenderDispatcher#prepareFrame drains the submit storage
+     * before the main pass, so submits made in later events are only drawn on the next frame.
+     *
+     * The label background goes into the "afterTerrain" phase, which is executed after translucent terrain (water).
+     * The vanilla "texts" phase runs before water; its depth-writing label background would make the water
+     * behind the label disappear. The glyphs stay in "texts" so labels of submerged items remain visible.
+     * Use -Dnamedloot.submitPhase=texts to fall back to the plain vanilla submit.
+     */
     private static final boolean USE_AFTER_TERRAIN_PHASE = !"texts".equals(System.getProperty("namedloot.submitPhase", "after_terrain"));
 
     public static void registerEvents() {
@@ -39,13 +47,21 @@ public class WorldRenderEventHandler {
     private static void submitText(LevelRenderContext context, com.mojang.blaze3d.vertex.PoseStack matrices, float x, float y,
                                    FormattedCharSequence text, boolean dropShadow, Font.DisplayMode mode,
                                    int light, int color, int backgroundColor, int outlineColor) {
-        if (USE_AFTER_TERRAIN_PHASE) {
-            context.submitNodeCollector().submitCustom(SubmitRenderPhases.AFTER_TERRAIN,
-                    new TextFeatureRenderer.Submit(new Matrix4f(matrices.last().pose()), x, y, text, dropShadow, mode,
-                            light, color, backgroundColor, outlineColor));
-        } else {
+        if (!USE_AFTER_TERRAIN_PHASE) {
             context.submitNodeCollector().submitText(matrices, x, y, text, dropShadow, mode, light, color, backgroundColor, outlineColor);
+            return;
         }
+        if (mode == Font.DisplayMode.NORMAL && (backgroundColor >>> 24) != 0) {
+            // Background only (almost invisible glyphs), drawn AFTER water so the water behind the label is not cut out.
+            context.submitNodeCollector().submitCustom(SubmitRenderPhases.AFTER_TERRAIN,
+                    new TextFeatureRenderer.Submit(new Matrix4f(matrices.last().pose()), x, y, text, false, mode,
+                            light, 0x01FFFFFF, backgroundColor, 0));
+            backgroundColor = 0;
+            // The glyphs stay in the vanilla "texts" phase (before water) so labels of submerged items remain visible.
+            context.submitNodeCollector().submitText(matrices, x, y, text, dropShadow, mode, light, color, 0, outlineColor);
+            return;
+        }
+        context.submitNodeCollector().submitText(matrices, x, y, text, dropShadow, mode, light, color, backgroundColor, outlineColor);
     }
 
     private static void submitNameTags(LevelRenderContext context) {
