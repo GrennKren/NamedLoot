@@ -1397,8 +1397,8 @@ public class NamedLootModMenu implements ModMenuApi {
             // for arrow keys, because vanilla's ParentElement.keyPressed would
             // dispatch to whatever element currently has focus — which may be a
             // different list widget than the one the user intended.
-            if (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_UP
-                    || keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_DOWN) {
+            if (keyCode == com.mojang.blaze3d.platform.InputConstants.KEY_UP
+                    || keyCode == com.mojang.blaze3d.platform.InputConstants.KEY_DOWN) {
                 var target = findLastInteractedList();
                 if (target != null) {
                     if (target.keyPressed(keyInput)) {

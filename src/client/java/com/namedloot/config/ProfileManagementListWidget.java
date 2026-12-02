@@ -143,11 +143,11 @@ public class ProfileManagementListWidget extends ObjectSelectionList<ProfileMana
     @Override
     public boolean keyPressed(KeyEvent keyInput) {
         int keyCode = keyInput.key();
-        if (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_UP) {
+        if (keyCode == com.mojang.blaze3d.platform.InputConstants.KEY_UP) {
             scrollByEntry(-1);
             return true;
         }
-        if (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_DOWN) {
+        if (keyCode == com.mojang.blaze3d.platform.InputConstants.KEY_DOWN) {
             scrollByEntry(1);
             return true;
         }
@@ -433,11 +433,11 @@ public class ProfileManagementListWidget extends ObjectSelectionList<ProfileMana
             if (renaming && renameField != null && renameField.keyPressed(keyInput)) {
                 return true;
             }
-            if (renaming && keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_ENTER) {
+            if (renaming && keyCode == com.mojang.blaze3d.platform.InputConstants.KEY_RETURN) {
                 if (okButton != null) onRenameConfirmed.confirm(option.key, renameField.getValue().trim());
                 return true;
             }
-            if (renaming && keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_ESCAPE) {
+            if (renaming && keyCode == com.mojang.blaze3d.platform.InputConstants.KEY_ESCAPE) {
                 renamingKey = null;
                 if (onRenameRequested != null) onRenameRequested.accept(null);
                 return true;

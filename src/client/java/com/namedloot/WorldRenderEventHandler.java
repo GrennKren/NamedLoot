@@ -1,14 +1,12 @@
 package com.namedloot;
 
 import com.namedloot.config.NamedLootConfig;
-import net.fabricmc.fabric.api.client.rendering.v1.SubmitRenderPhases;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderContext;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
-import net.minecraft.client.renderer.feature.TextFeatureRenderer;
 import net.minecraft.util.FormattedCharSequence;
-import org.joml.Matrix4f;
+import net.minecraft.util.Mth;
 import net.minecraft.core.Holder;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
@@ -29,23 +27,21 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
 
 public class WorldRenderEventHandler {
-    
-    private static final boolean USE_AFTER_TERRAIN_PHASE = !"texts".equals(System.getProperty("namedloot.submitPhase", "after_terrain"));
-
+    /**
+     * Submits must be made in COLLECT_SUBMITS: FeatureRenderDispatcher#prepareFrame drains the submit storage
+     * before the main pass, so submits made in later events are only drawn on the next frame.
+     */
     public static void registerEvents() {
         LevelRenderEvents.COLLECT_SUBMITS.register(WorldRenderEventHandler::submitNameTags);
     }
 
+    // TODO(26.3): the 26.2 branch put this text into the "afterTerrain" phase so water is not cut out behind the
+    // label (classic transparency). TextFeatureRenderer.Submit was reworked in 26.3 (fields merged into `content`),
+    // so this uses the vanilla submit again. With improved transparency (OIT) vanilla routes texts to oitTranslucent.
     private static void submitText(LevelRenderContext context, com.mojang.blaze3d.vertex.PoseStack matrices, float x, float y,
                                    FormattedCharSequence text, boolean dropShadow, Font.DisplayMode mode,
                                    int light, int color, int backgroundColor, int outlineColor) {
-        if (USE_AFTER_TERRAIN_PHASE) {
-            context.submitNodeCollector().submitCustom(SubmitRenderPhases.AFTER_TERRAIN,
-                    new TextFeatureRenderer.Submit(new Matrix4f(matrices.last().pose()), x, y, text, dropShadow, mode,
-                            light, color, backgroundColor, outlineColor));
-        } else {
-            context.submitNodeCollector().submitText(matrices, x, y, text, dropShadow, mode, light, color, backgroundColor, outlineColor);
-        }
+        context.submitNodeCollector().submitText(matrices, x, y, text, dropShadow, mode, light, color, backgroundColor, outlineColor);
     }
 
     private static void submitNameTags(LevelRenderContext context) {
@@ -148,8 +144,8 @@ public class WorldRenderEventHandler {
         matrices.translate(interpolatedPos.x - cameraPos.x, interpolatedPos.y - cameraPos.y + entity.getBbHeight() + config.verticalOffset, interpolatedPos.z - cameraPos.z);
         float cameraYaw = client.gameRenderer.mainCamera().yRot();
         float cameraPitch = client.gameRenderer.mainCamera().xRot();
-        matrices.mulPose(Axis.YP.rotationDegrees(-cameraYaw));
-        matrices.mulPose(Axis.XP.rotationDegrees(cameraPitch));
+        matrices.rotate(Axis.YP, -cameraYaw * Mth.DEG_TO_RAD);
+        matrices.rotate(Axis.XP, cameraPitch * Mth.DEG_TO_RAD);
         matrices.scale(-0.025F, -0.025F, -0.025F);
         float textOffset = -textRenderer.width(formattedText) / 2.0F;
         boolean shouldShowDetails = false;

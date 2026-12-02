@@ -119,11 +119,11 @@ public class ConditionSelectionListWidget extends ObjectSelectionList<ConditionS
     @Override
     public boolean keyPressed(KeyEvent keyInput) {
         int keyCode = keyInput.key();
-        if (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_UP) {
+        if (keyCode == com.mojang.blaze3d.platform.InputConstants.KEY_UP) {
             moveSelection(-1);
             return true;
         }
-        if (keyCode == org.lwjgl.glfw.GLFW.GLFW_KEY_DOWN) {
+        if (keyCode == com.mojang.blaze3d.platform.InputConstants.KEY_DOWN) {
             moveSelection(1);
             return true;
         }
