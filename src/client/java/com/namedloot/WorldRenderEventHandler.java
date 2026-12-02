@@ -1,10 +1,14 @@
 package com.namedloot;
 
 import com.namedloot.config.NamedLootConfig;
+import net.fabricmc.fabric.api.client.rendering.v1.SubmitRenderPhases;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderContext;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
+import net.minecraft.client.renderer.feature.TextFeatureRenderer;
+import net.minecraft.util.FormattedCharSequence;
+import org.joml.Matrix4f;
 import net.minecraft.core.Holder;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
@@ -25,8 +29,27 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
 
 public class WorldRenderEventHandler {
+    
+    private static final boolean USE_AFTER_TERRAIN_PHASE = !"texts".equals(System.getProperty("namedloot.submitPhase", "after_terrain"));
+
     public static void registerEvents() {
-        LevelRenderEvents.COLLECT_SUBMITS.register((context) -> {
+        LevelRenderEvents.COLLECT_SUBMITS.register(WorldRenderEventHandler::submitNameTags);
+    }
+
+    private static void submitText(LevelRenderContext context, com.mojang.blaze3d.vertex.PoseStack matrices, float x, float y,
+                                   FormattedCharSequence text, boolean dropShadow, Font.DisplayMode mode,
+                                   int light, int color, int backgroundColor, int outlineColor) {
+        if (USE_AFTER_TERRAIN_PHASE) {
+            context.submitNodeCollector().submitCustom(SubmitRenderPhases.AFTER_TERRAIN,
+                    new TextFeatureRenderer.Submit(new Matrix4f(matrices.last().pose()), x, y, text, dropShadow, mode,
+                            light, color, backgroundColor, outlineColor));
+        } else {
+            context.submitNodeCollector().submitText(matrices, x, y, text, dropShadow, mode, light, color, backgroundColor, outlineColor);
+        }
+    }
+
+    private static void submitNameTags(LevelRenderContext context) {
+        {
             Minecraft client = Minecraft.getInstance();
             if (client.isPaused() || client.level == null) return;
             NamedLootConfig.Profile cfg = NamedLootClient.activeProfile;
@@ -53,7 +76,7 @@ public class WorldRenderEventHandler {
             for (ItemEntity entity : itemEntitiesToRender) {
                 renderItemNameTag(entity, matrices, context, client, textRenderer, tickDelta, config);
             }
-        });
+        }
     }
 
     private static boolean isPlayerLookingAt(Minecraft client, ItemEntity entity, NamedLootConfig.Profile config) {
@@ -144,7 +167,7 @@ public class WorldRenderEventHandler {
         Font.DisplayMode layerType = config.useSeeThrough ? Font.DisplayMode.SEE_THROUGH : Font.DisplayMode.NORMAL;
         int backgroundColor = config.useBackgroundColor ? config.backgroundColor : 0x00000000;
         float mainTextY = shouldShowDetails && !details.isEmpty() ? -(details.size() * 10) - 10 : 0;
-        context.submitNodeCollector().submitText(matrices, textOffset, mainTextY, formattedText.getVisualOrderText(), false, layerType, 0xF000F0, 0xFFFFFFFF, backgroundColor, 0);
+        submitText(context, matrices, textOffset, mainTextY, formattedText.getVisualOrderText(), false, layerType, 0xF000F0, 0xFFFFFFFF, backgroundColor, 0);
         if (shouldShowDetails && !details.isEmpty() && config.useBackgroundColor && config.useDetailBackgroundBox) {
             int maxWidth = details.stream().mapToInt(textRenderer::width).max().orElse(0);
             int spaceWidth = textRenderer.width(" ");
@@ -154,7 +177,7 @@ public class WorldRenderEventHandler {
             var spaceSeq = Component.literal(spaces.toString()).getVisualOrderText();
             float yOffset = 0;
             for (int d = 0; d < details.size(); d++) {
-                context.submitNodeCollector().submitText(matrices, textOffset - 2, -(details.size() * 10) + 2 + yOffset, spaceSeq, false, layerType, 0xF000F0, 0x00000000, config.detailBackgroundColor, 0);
+                submitText(context, matrices, textOffset - 2, -(details.size() * 10) + 2 + yOffset, spaceSeq, false, layerType, 0xF000F0, 0x00000000, config.detailBackgroundColor, 0);
                 yOffset += 10;
             }
         }
@@ -163,7 +186,7 @@ public class WorldRenderEventHandler {
             int detailColor = 0xFFAAAAAA;
             int detailBgColor = (config.useBackgroundColor && !config.useDetailBackgroundBox) ? config.detailBackgroundColor : 0x00000000;
             for (Component detail : details) {
-                context.submitNodeCollector().submitText(matrices, textOffset, -(details.size() * 10) + 2 + yOffset, detail.getVisualOrderText(), false, layerType, 0xF000F0, detailColor, detailBgColor, 0);
+                submitText(context, matrices, textOffset, -(details.size() * 10) + 2 + yOffset, detail.getVisualOrderText(), false, layerType, 0xF000F0, detailColor, detailBgColor, 0);
                 yOffset += 10;
             }
         }
