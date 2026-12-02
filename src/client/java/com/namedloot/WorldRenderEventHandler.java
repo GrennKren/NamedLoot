@@ -26,7 +26,7 @@ import net.minecraft.world.level.ClipContext;
 
 public class WorldRenderEventHandler {
     public static void registerEvents() {
-        LevelRenderEvents.END_MAIN.register((context) -> {
+        LevelRenderEvents.COLLECT_SUBMITS.register((context) -> {
             Minecraft client = Minecraft.getInstance();
             if (client.isPaused() || client.level == null) return;
             NamedLootConfig.Profile cfg = NamedLootClient.activeProfile;

@@ -459,7 +459,7 @@ public class NamedLootModMenu implements ModMenuApi {
                 yPos += 16;
 
                 Button boxButton = Button.builder(
-                        Component.literal("AABB"), button -> {
+                        Component.literal("Box"), button -> {
                             profile.useDetailBackgroundBox = true;
                             this.init();
                         }).pos(this.width / 2 - 100, yPos).size(95, 20).build();

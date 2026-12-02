@@ -3,8 +3,7 @@
 	"package": "com.namedloot.mixin.client",
 	"compatibilityLevel": "JAVA_25",
 	"client": [
-		"ExampleClientMixin",
-		"MixinGlyphRenderTypes"
+		"ExampleClientMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1
