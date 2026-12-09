@@ -101,7 +101,7 @@ public class ConditionSelectionListWidget extends ObjectSelectionList<ConditionS
     }
 
     /**
-     * Render the tooltip captured during {@link Entry#render} outside the
+     * Render the tooltip captured during {@link Entry#extractContent} outside the
      * scissor area so it isn't clipped.
      */
     public void renderPendingTooltip(GuiGraphicsExtractor context) {
@@ -164,7 +164,7 @@ public class ConditionSelectionListWidget extends ObjectSelectionList<ConditionS
         }
 
         SoundManager sm = Minecraft.getInstance().getSoundManager();
-        sm.play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK.value(), 1.0F));
+        sm.play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK, 1.0F, 0.25F));
     }
 
     // ================================================================
@@ -181,8 +181,9 @@ public class ConditionSelectionListWidget extends ObjectSelectionList<ConditionS
         }
 
         @Override
-        public void extractContent(GuiGraphicsExtractor context, int mouseX, int mouseY,
-                           boolean hovered, float delta) {
+        public void extractContent(GuiGraphicsExtractor context, boolean hovered) {
+            final int mouseX = context.mouseX();
+            final int mouseY = context.mouseY();
             Font tr = Minecraft.getInstance().font;
             int x = this.getX();
             int entryWidth = this.getWidth();
@@ -239,7 +240,7 @@ public class ConditionSelectionListWidget extends ObjectSelectionList<ConditionS
                     onSelectionChange.accept(condition);
                 }
                 SoundManager sm = Minecraft.getInstance().getSoundManager();
-                sm.play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK.value(), 1.0F));
+                sm.play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK, 1.0F, 0.25F));
                 return true;
             }
             return super.mouseClicked(click, quickAction);

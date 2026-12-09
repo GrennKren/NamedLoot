@@ -105,7 +105,7 @@ public class ProfileSelectionListWidget extends ObjectSelectionList<ProfileSelec
     }
 
     /**
-     * Render the tooltip captured during {@link Entry#render} outside the
+     * Render the tooltip captured during {@link Entry#extractContent} outside the
      * scissor area so it isn't clipped.
      */
     public void renderPendingTooltip(GuiGraphicsExtractor context) {
@@ -168,7 +168,7 @@ public class ProfileSelectionListWidget extends ObjectSelectionList<ProfileSelec
         }
 
         SoundManager sm = Minecraft.getInstance().getSoundManager();
-        sm.play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK.value(), 1.0F));
+        sm.play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK, 1.0F, 0.25F));
     }
 
     // ================================================================
@@ -183,8 +183,9 @@ public class ProfileSelectionListWidget extends ObjectSelectionList<ProfileSelec
         }
 
         @Override
-        public void extractContent(GuiGraphicsExtractor context, int mouseX, int mouseY,
-                           boolean hovered, float delta) {
+        public void extractContent(GuiGraphicsExtractor context, boolean hovered) {
+            final int mouseX = context.mouseX();
+            final int mouseY = context.mouseY();
             Font tr = Minecraft.getInstance().font;
             int x = this.getX();
             int entryWidth = this.getWidth();
@@ -250,7 +251,7 @@ public class ProfileSelectionListWidget extends ObjectSelectionList<ProfileSelec
                     onSelectionChange.accept(option.key);
                 }
                 SoundManager sm = Minecraft.getInstance().getSoundManager();
-                sm.play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK.value(), 1.0F));
+                sm.play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK, 1.0F, 0.25F));
                 return true;
             }
             return super.mouseClicked(click, quickAction);

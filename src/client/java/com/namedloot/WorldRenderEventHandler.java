@@ -2,7 +2,7 @@ package com.namedloot;
 
 import com.namedloot.config.NamedLootConfig;
 import net.fabricmc.fabric.api.client.rendering.v1.SubmitRenderPhases;
-import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderContext;
+import net.fabricmc.fabric.api.client.rendering.v1.level.LevelSubmitContext;
 import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
@@ -38,7 +38,16 @@ public class WorldRenderEventHandler {
         LevelRenderEvents.COLLECT_SUBMITS.register(WorldRenderEventHandler::submitNameTags);
     }
 
-    private static void submitText(LevelRenderContext context, com.mojang.blaze3d.vertex.PoseStack matrices, float x, float y,
+    /**
+     * Splits a label in two so water renders correctly around it (classic transparency):
+     *  - the glyphs go to the vanilla "texts" phase, drawn BEFORE water, so a label of an item that is under water
+     *    is still visible (water simply tints it);
+     *  - the background goes to the "afterTerrain" phase, drawn AFTER water. If it were drawn before water, its
+     *    depth write would make the water behind the label disappear.
+     * With improved transparency (OIT) both phases are the same oitTranslucent phase, so this is harmless there.
+     * See-through labels and labels without background use the plain vanilla submit.
+     */
+    private static void submitText(LevelSubmitContext context, com.mojang.blaze3d.vertex.PoseStack matrices, float x, float y,
                                    FormattedCharSequence text, boolean dropShadow, Font.DisplayMode mode,
                                    int light, int color, int backgroundColor, int outlineColor) {
         if (mode == Font.DisplayMode.NORMAL && (backgroundColor >>> 24) != 0) {
@@ -51,7 +60,7 @@ public class WorldRenderEventHandler {
         context.submitNodeCollector().submitText(matrices, x, y, text, dropShadow, mode, light, color, backgroundColor, outlineColor);
     }
 
-    private static void submitNameTags(LevelRenderContext context) {
+    private static void submitNameTags(LevelSubmitContext context) {
         {
             Minecraft client = Minecraft.getInstance();
             if (client.isPaused() || client.level == null) return;
@@ -104,7 +113,7 @@ public class WorldRenderEventHandler {
     }
 
     private static void renderItemNameTag(ItemEntity entity, com.mojang.blaze3d.vertex.PoseStack matrices,
-                                          LevelRenderContext context, Minecraft client, Font textRenderer,
+                                          LevelSubmitContext context, Minecraft client, Font textRenderer,
                                           float tickDelta, NamedLootConfig.Profile config) {
         if (matrices == null) return;
         MutableComponent formattedText = null;

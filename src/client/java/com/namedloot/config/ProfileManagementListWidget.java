@@ -160,7 +160,7 @@ public class ProfileManagementListWidget extends ObjectSelectionList<ProfileMana
         newScroll = Math.max(0, Math.min(this.maxScrollAmount(), newScroll));
         this.setScrollAmount(newScroll);
         SoundManager sm = Minecraft.getInstance().getSoundManager();
-        sm.play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK.value(), 0.7F));
+        sm.play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK, 0.7F, 0.25F));
     }
 
     public class Entry extends ObjectSelectionList.Entry<Entry> {
@@ -288,8 +288,9 @@ public class ProfileManagementListWidget extends ObjectSelectionList<ProfileMana
         }
 
         @Override
-        public void extractContent(GuiGraphicsExtractor context, int mouseX, int mouseY,
-                           boolean hovered, float delta) {
+        public void extractContent(GuiGraphicsExtractor context, boolean hovered) {
+            final int mouseX = context.mouseX();
+            final int mouseY = context.mouseY();
             Font tr = Minecraft.getInstance().font;
             int x = this.getX();
             int entryWidth = this.getWidth();
@@ -303,8 +304,8 @@ public class ProfileManagementListWidget extends ObjectSelectionList<ProfileMana
             buildWidgets(x, rowY, entryWidth);
 
             if (renaming) {
-                renameField.extractRenderState(context, mouseX, mouseY, delta);
-                okButton.extractRenderState(context, mouseX, mouseY, delta);
+                renameField.extractRenderState(context);
+                okButton.extractRenderState(context);
             } else {
                 // Build label with status icons
                 MutableComponent label = Component.literal("");
@@ -359,10 +360,10 @@ public class ProfileManagementListWidget extends ObjectSelectionList<ProfileMana
                 context.text(tr, label, nameStartX, rowY + (entryHeight - tr.lineHeight) / 2, 0xFFFFFFFF);
 
                 // Render action buttons on the right
-                if (bindButton != null) bindButton.extractRenderState(context, mouseX, mouseY, delta);
-                if (renameButton != null) renameButton.extractRenderState(context, mouseX, mouseY, delta);
-                if (copyButton != null) copyButton.extractRenderState(context, mouseX, mouseY, delta);
-                if (deleteButton != null) deleteButton.extractRenderState(context, mouseX, mouseY, delta);
+                if (bindButton != null) bindButton.extractRenderState(context);
+                if (renameButton != null) renameButton.extractRenderState(context);
+                if (copyButton != null) copyButton.extractRenderState(context);
+                if (deleteButton != null) deleteButton.extractRenderState(context);
 
                 // Tooltip on hover — use List<Text> for multi-line tooltip
                 if (hovered) {
@@ -419,7 +420,7 @@ public class ProfileManagementListWidget extends ObjectSelectionList<ProfileMana
                     if (!option.isDefault && onSetDefault != null) {
                         onSetDefault.accept(option.key);
                         SoundManager sm = Minecraft.getInstance().getSoundManager();
-                        sm.play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK.value(), 1.0F));
+                        sm.play(SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK, 1.0F, 0.25F));
                         return true;
                     }
                 }

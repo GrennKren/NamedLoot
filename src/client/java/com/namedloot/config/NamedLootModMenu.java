@@ -4,6 +4,7 @@ import com.terraformersmc.modmenu.api.ConfigScreenFactory;
 import com.terraformersmc.modmenu.api.ModMenuApi;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.components.Renderable;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.AbstractSliderButton;
@@ -31,6 +32,19 @@ public class NamedLootModMenu implements ModMenuApi {
     }
 
     public static class NamedLootConfigScreen extends Screen {
+        /** 26.4 removed Screen#addRenderableOnly; keep our own list of render-only elements. */
+        private final java.util.List<Renderable> extraRenderables = new java.util.ArrayList<>();
+
+        private void addRenderableOnly(Renderable renderable) {
+            extraRenderables.add(renderable);
+        }
+
+        @Override
+        protected void clearWidgets() {
+            extraRenderables.clear();
+            super.clearWidgets();
+        }
+
         private final Screen parent;
         private EditBox formatField;
 
@@ -427,7 +441,7 @@ public class NamedLootModMenu implements ModMenuApi {
             if (profile.useBackgroundColor) {
                 int labelSliderBackgroundOpacityY = yPos;
                 float opacity = ((profile.backgroundColor >>> 24) & 0xFF) / 255.0F;
-                this.addRenderableOnly((context, mouseX, mouseY, delta) -> context.text(this.font,
+                this.addRenderableOnly(context -> context.text(this.font,
                         Component.translatable("options.namedloot.item_background_opacity"),
                         this.width / 2 - 100, labelSliderBackgroundOpacityY, 0xFFFFFFFF));
                 yPos += 16;
@@ -453,7 +467,7 @@ public class NamedLootModMenu implements ModMenuApi {
                 yPos += 26;
 
                 int detailBackgroundTypeYPos = yPos;
-                this.addRenderableOnly((context, mouseX, mouseY, delta) -> context.text(this.font,
+                this.addRenderableOnly(context -> context.text(this.font,
                         Component.translatable("options.namedloot.detail_background_type"),
                         this.width / 2 - 100, detailBackgroundTypeYPos, 0xFFFFFFFF));
                 yPos += 16;
@@ -482,7 +496,7 @@ public class NamedLootModMenu implements ModMenuApi {
 
                 int labelSliderDetailBackgroundOpacityY = yPos;
                 float detailOpacity = ((profile.detailBackgroundColor >>> 24) & 0xFF) / 255.0F;
-                this.addRenderableOnly((context, mouseX, mouseY, delta) -> context.text(this.font,
+                this.addRenderableOnly(context -> context.text(this.font,
                         Component.translatable("options.namedloot.detail_background_opacity"),
                         this.width / 2 - 100, labelSliderDetailBackgroundOpacityY, 0xFFFFFFFF));
                 yPos += 16;
@@ -533,14 +547,14 @@ public class NamedLootModMenu implements ModMenuApi {
             yPos += 26;
 
             this.textFormatLabelYPos = yPos;
-            this.addRenderableOnly((context, mouseX, mouseY, delta) -> context.text(this.font,
+            this.addRenderableOnly(context -> context.text(this.font,
                     Component.translatable("options.namedloot.text_format"),
                     this.width / 2 - 100, textFormatLabelYPos, 0xFFFFFFFF));
             yPos += 15;
 
             this.formatDescriptionYPos = yPos;
             if (profile.useManualFormatting) {
-                this.addRenderableOnly((context, mouseX, mouseY, delta) -> context.text(this.font,
+                this.addRenderableOnly(context -> context.text(this.font,
                         Component.translatable("options.namedloot.format_description").withStyle(ChatFormatting.GRAY),
                         this.width / 2 - 100, formatDescriptionYPos, 0xFFFFFFFF));
             }
@@ -564,7 +578,7 @@ public class NamedLootModMenu implements ModMenuApi {
             yPos += 30;
 
             if (profile.useManualFormatting) {
-                this.addRenderableOnly((context, mouseX, mouseY, delta) -> {
+                this.addRenderableOnly(context -> {
                     renderColorCodeReference(context);
                 });
                 yPos += 170;
@@ -572,7 +586,7 @@ public class NamedLootModMenu implements ModMenuApi {
                 yPos += 15;
 
                 this.nameColorLabelYPos = yPos;
-                this.addRenderableOnly((context, mouseX, mouseY, delta) -> context.text(this.font,
+                this.addRenderableOnly(context -> context.text(this.font,
                         Component.translatable("options.namedloot.name_color"),
                         this.width / 2 - 100, nameColorLabelYPos, 0xFFFFFFFF));
                 yPos += 16;
@@ -611,7 +625,7 @@ public class NamedLootModMenu implements ModMenuApi {
                 yPos += 30;
 
                 this.countColorLabelYPos = yPos;
-                this.addRenderableOnly((context, mouseX, mouseY, delta) -> context.text(this.font,
+                this.addRenderableOnly(context -> context.text(this.font,
                         Component.translatable("options.namedloot.count_color"),
                         this.width / 2 - 100, countColorLabelYPos, 0xFFFFFFFF));
                 yPos += 16;
@@ -692,7 +706,7 @@ public class NamedLootModMenu implements ModMenuApi {
 
             if (profile.advancedRules.isEmpty()) {
                 final int noRulesY = yPos;
-                this.addRenderableOnly((context, mouseX, mouseY, delta) -> {
+                this.addRenderableOnly(context -> {
                     Component helpText = Component.translatable("options.namedloot.no_rules_help").withStyle(ChatFormatting.GRAY, ChatFormatting.ITALIC);
                     context.centeredText(this.font, helpText,
                             this.width / 2, noRulesY, 0xFFFFFFFF);
@@ -720,7 +734,7 @@ public class NamedLootModMenu implements ModMenuApi {
 
                     final int headerY = yPos;
                     int finalRuleDisplayIndex = ruleDisplayIndex;
-                    this.addRenderableOnly((context, mouseX, mouseY, delta) -> {
+                    this.addRenderableOnly(context -> {
                         Component ruleTitle = Component.literal("Rule " + finalRuleDisplayIndex).withStyle(ChatFormatting.BOLD);
                         context.text(this.font, ruleTitle,
                                 this.width / 2 - 100, headerY, SECTION_TITLE_COLOR);
@@ -748,7 +762,7 @@ public class NamedLootModMenu implements ModMenuApi {
 
                         if (i > 0) {
                             final int andY = yPos;
-                            this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+                            this.addRenderableOnly(context ->
                                     context.centeredText(this.font,
                                             Component.literal("AND").withStyle(ChatFormatting.YELLOW, ChatFormatting.BOLD),
                                             this.width / 2, andY, 0xFFFFFFFF));
@@ -764,7 +778,7 @@ public class NamedLootModMenu implements ModMenuApi {
                         boolean expanded = expandedConditions.getOrDefault(condStateKey, false);
 
                         final int conditionLabelY = yPos;
-                        this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+                        this.addRenderableOnly(context ->
                                 context.text(this.font,
                                         Component.translatable("options.namedloot.condition"),
                                         this.width / 2 - 100, conditionLabelY, 0xFFFFFFFF));
@@ -814,7 +828,7 @@ public class NamedLootModMenu implements ModMenuApi {
                         if (isEnchantWithLevel) {
                             // Field 1: Enchantment name (optional)
                             final int value1LabelY = yPos;
-                            this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+                            this.addRenderableOnly(context ->
                                     context.text(this.font,
                                             Component.literal("Enchantment (optional):"),
                                             this.width / 2 - 100, value1LabelY, 0xFFFFFFFF));
@@ -842,7 +856,7 @@ public class NamedLootModMenu implements ModMenuApi {
 
                             // Field 2: Min level (optional)
                             final int value2LabelY = yPos;
-                            this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+                            this.addRenderableOnly(context ->
                                     context.text(this.font,
                                             Component.literal("Min Level (optional):"),
                                             this.width / 2 - 100, value2LabelY, 0xFFFFFFFF));
@@ -860,7 +874,7 @@ public class NamedLootModMenu implements ModMenuApi {
                             // Single value field with dynamic label
                             String dynLabel = "Value (" + conditionRule.condition + "):";
                             final int valueLabelY = yPos;
-                            this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+                            this.addRenderableOnly(context ->
                                     context.text(this.font,
                                             Component.literal(dynLabel),
                                             this.width / 2 - 100, valueLabelY, 0xFFFFFFFF));
@@ -886,7 +900,7 @@ public class NamedLootModMenu implements ModMenuApi {
                         } else {
                             // "Has Any Enchantment" — no value needed
                             final int hintY = yPos;
-                            this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+                            this.addRenderableOnly(context ->
                                     context.text(this.font,
                                             Component.literal("(no value needed)").withStyle(ChatFormatting.DARK_GRAY),
                                             this.width / 2 - 100, hintY, 0xFFFFFFFF));
@@ -919,7 +933,7 @@ public class NamedLootModMenu implements ModMenuApi {
 
                     // Shared format field
                     final int formatLabelY = yPos;
-                    this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+                    this.addRenderableOnly(context ->
                             context.text(this.font,
                                     Component.translatable("options.namedloot.rule_format"),
                                     this.width / 2 - 100, formatLabelY, 0xFFFFFFFF));
@@ -946,7 +960,7 @@ public class NamedLootModMenu implements ModMenuApi {
 
                     if (configRuleIndex + groupConditions.size() < profile.advancedRules.size()) {
                         final int separatorY = yPos;
-                        this.addRenderableOnly((context, mouseX, mouseY, delta) -> context.fill(this.width / 2 - 80, separatorY,
+                        this.addRenderableOnly(context -> context.fill(this.width / 2 - 80, separatorY,
                                 this.width / 2 + 80, separatorY + 1, 0x33FFFFFF));
                         yPos += 10;
                     }
@@ -980,7 +994,7 @@ public class NamedLootModMenu implements ModMenuApi {
             int computedContentHeight;
             if (needsInlineColorReference) {
                 int inlineY = yPos + extraTopPadding;
-                this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+                this.addRenderableOnly(context ->
                         renderColorCodeContentAt(context, this.width / 2 - 100, this.width / 2 + 20, inlineY, false));
                 computedContentHeight = finalYPos - (80 + scrollOffset) + 190;
             } else {
@@ -1004,7 +1018,7 @@ public class NamedLootModMenu implements ModMenuApi {
 
             // "Add Profile" + name field
             final int addLabelY = yPos;
-            this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+            this.addRenderableOnly(context ->
                     context.text(this.font,
                             Component.translatable("options.namedloot.new_profile_name"),
                             this.width / 2 - 100, addLabelY, 0xFFFFFFFF));
@@ -1034,7 +1048,7 @@ public class NamedLootModMenu implements ModMenuApi {
             // which world the [Bind]/[Unbind] buttons will affect).
             if (NamedLootClient.currentWorldKey != null) {
                 final int curY = yPos;
-                this.addRenderableOnly((context, mouseX, mouseY, delta) -> {
+                this.addRenderableOnly(context -> {
                     context.text(this.font,
                             Component.translatable("options.namedloot.current_world"),
                             this.width / 2 - 140, curY, 0xFFFFFFFF);
@@ -1045,7 +1059,7 @@ public class NamedLootModMenu implements ModMenuApi {
                 yPos += 30;
             } else {
                 final int hintY = yPos;
-                this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+                this.addRenderableOnly(context ->
                         context.text(this.font,
                                 Component.translatable("options.namedloot.not_in_world_hint").withStyle(ChatFormatting.GRAY, ChatFormatting.ITALIC),
                                 this.width / 2 - 140, hintY, 0xFFFFFFFF));
@@ -1062,7 +1076,7 @@ public class NamedLootModMenu implements ModMenuApi {
             // when many profiles exist.
             // ==========================================================
             final int listLabelY = yPos;
-            this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+            this.addRenderableOnly(context ->
                     context.text(this.font,
                             Component.translatable("options.namedloot.profiles_list").withStyle(ChatFormatting.UNDERLINE),
                             this.width / 2 - 140, listLabelY, 0xFFFFFFFF));
@@ -1202,7 +1216,7 @@ public class NamedLootModMenu implements ModMenuApi {
                     String display = p != null ? p.displayName : "(missing)";
                     final int rowY = yPos;
 
-                    this.addRenderableOnly((context, mouseX, mouseY, delta) -> {
+                    this.addRenderableOnly(context -> {
                         context.text(this.font,
                                 Component.literal(worldKey).withStyle(ChatFormatting.AQUA),
                                 this.width / 2 - 100, rowY, 0xFFFFFFFF);
@@ -1243,7 +1257,7 @@ public class NamedLootModMenu implements ModMenuApi {
         /** Renders the profile selector at the top of Default/Advanced tabs. */
         private int renderProfileSelector(int yPos) {
             final int labelY = yPos;
-            this.addRenderableOnly((context, mouseX, mouseY, delta) ->
+            this.addRenderableOnly(context ->
                     context.text(this.font,
                             Component.translatable("options.namedloot.editing_profile"),
                             this.width / 2 - 100, labelY, 0xFFFFFFFF));
@@ -1300,7 +1314,7 @@ public class NamedLootModMenu implements ModMenuApi {
         // Helper method to draw a section header with a separator line
         private void drawSectionHeader(int yPos, String translationKey) {
             final int y = yPos;
-            this.addRenderableOnly((context, mouseX, mouseY, delta) -> {
+            this.addRenderableOnly(context -> {
                 Component sectionTitle = Component.translatable(translationKey).withStyle(ChatFormatting.BOLD);
                 context.text(this.font, sectionTitle,
                         this.width / 2 - 100, y, SECTION_TITLE_COLOR);
@@ -1564,7 +1578,10 @@ public class NamedLootModMenu implements ModMenuApi {
 
 
         @Override
-        public void extractRenderState(GuiGraphicsExtractor context, int mouseX, int mouseY, float delta) {
+        public void extractRenderState(GuiGraphicsExtractor context) {
+            final int mouseX = context.mouseX();
+            final int mouseY = context.mouseY();
+            final float delta = context.partialTicks();
             ////this.renderBackground(context, mouseX, mouseY, delta);
 
             Component titleText = Component.literal("✦ ").withStyle(ChatFormatting.GOLD)
@@ -1582,7 +1599,8 @@ public class NamedLootModMenu implements ModMenuApi {
 
             context.enableScissor(0, clipStartY, this.width, clipStartY + clipHeight);
 
-            super.extractRenderState(context, mouseX, mouseY, delta);
+            super.extractRenderState(context);
+            for (Renderable r : extraRenderables) r.extractRenderState(context);
 
             renderColorPreviews(context);
 
@@ -1640,9 +1658,9 @@ public class NamedLootModMenu implements ModMenuApi {
             else if (currentTab == 1) advancedButton.active = false;
             else profilesButton.active = false;
 
-            defaultButton.extractRenderState(context, mouseX, mouseY, delta);
-            advancedButton.extractRenderState(context, mouseX, mouseY, delta);
-            profilesButton.extractRenderState(context, mouseX, mouseY, delta);
+            defaultButton.extractRenderState(context);
+            advancedButton.extractRenderState(context);
+            profilesButton.extractRenderState(context);
         }
 
         private void drawScrollbar(GuiGraphicsExtractor context) {
