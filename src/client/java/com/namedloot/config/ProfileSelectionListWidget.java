@@ -239,7 +239,7 @@ public class ProfileSelectionListWidget extends ObjectSelectionList<ProfileSelec
             if (!this.isMouseOver(mouseX, mouseY)) {
                 return false;
             }
-            if (button == 0) {
+            if (button == com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT) {
                 for (Entry e : ProfileSelectionListWidget.this.children()) {
                     e.option.isSelected = (e == this);
                 }

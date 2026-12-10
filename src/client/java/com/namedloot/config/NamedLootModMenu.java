@@ -81,6 +81,8 @@ public class NamedLootModMenu implements ModMenuApi {
         private EditBox renameField;
         /** Profile key currently being renamed (null = none). */
         private String renamingKey = null;
+        /** After Rename was clicked the screen is rebuilt inside the click; vanilla then focuses the OLD row, so focus the new one next frame. */
+        private boolean focusRenameNextFrame = false;
 
         /** List of all condition types. "Has Enchantment" and "Enchant Level >="
          *  are merged into "Has Enchantment (with Level)" which has two value fields. */
@@ -1108,7 +1110,7 @@ public class NamedLootModMenu implements ModMenuApi {
                         this.minecraft, mgmtListWidth, mgmtListHeight, yPos, 24,
                         NamedLootClient.currentWorldKey != null,
                         // onRenameRequested — refresh UI (renamingKey already set by widget)
-                        key -> this.init(),
+                        key -> { renamingKey = key; focusRenameNextFrame = key != null; this.init(); },
                         // onCopyRequested
                         key -> {
                             NamedLootConfig.Profile src = NamedLootClient.CONFIG.profiles.get(key);
@@ -1192,6 +1194,7 @@ public class NamedLootModMenu implements ModMenuApi {
                             return true;
                         });
                 this.setupList(mgmtList, "profiles_management");
+                mgmtList.setRenamingKey(renamingKey);
                 mgmtList.setX(mgmtListLeft); mgmtList.setY(yPos); mgmtList.setWidth(mgmtListWidth); mgmtList.setHeight(mgmtListHeight);
                 mgmtList.setOptions(mgmtOptions);
                 this.addRenderableWidget(mgmtList);
@@ -1448,7 +1451,7 @@ public class NamedLootModMenu implements ModMenuApi {
             double mouseY = click.y();
             int button = click.button();
             // Handle MANUAL list-widget scrollbar drag first.
-            if (button == 0 && draggedListScrollbar != null) {
+            if (button == com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT && draggedListScrollbar != null) {
                 // The list widget might have been rebuilt by init() — find the
                 // current one by listId. If not found (e.g. tab changed), cancel.
                 String id = getListId(draggedListScrollbar);
@@ -1520,7 +1523,7 @@ public class NamedLootModMenu implements ModMenuApi {
             }
 
  
-            if (button == 0) {
+            if (button == com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT) {
                 for (var child : this.children()) {
                     if (child instanceof net.minecraft.client.gui.components.AbstractSelectionList<?> list) {
                         if (isOnListScrollbar(list, mouseX, mouseY) && list.children().size() > 0) {
@@ -1544,7 +1547,7 @@ public class NamedLootModMenu implements ModMenuApi {
             }
 
             // Detect clicks on the MAIN screen scrollbar (rightmost 12px).
-            if (button == 0 && mouseX > this.width - 15) {
+            if (button == com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT && mouseX > this.width - 15) {
                 boolean overListWidget = false;
                 for (var child : this.children()) {
                     if (child instanceof net.minecraft.client.gui.components.AbstractSelectionList
@@ -1569,7 +1572,7 @@ public class NamedLootModMenu implements ModMenuApi {
         @Override
         public boolean mouseReleased(net.minecraft.client.input.MouseButtonEvent click) {
             int button = click.button();
-            if (button == 0) {
+            if (button == com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT) {
                 isScrolling = false;
                 draggedListScrollbar = null;
             }
@@ -1583,6 +1586,19 @@ public class NamedLootModMenu implements ModMenuApi {
             final int mouseY = context.mouseY();
             final float delta = context.partialTicks();
             ////this.renderBackground(context, mouseX, mouseY, delta);
+
+            if (focusRenameNextFrame) {
+                focusRenameNextFrame = false;
+                for (var child : this.children()) {
+                    if (child instanceof ProfileManagementListWidget pml) {
+                        var renamingRow = pml.renamingEntry();
+                        if (renamingRow != null) {
+                            this.setFocused(pml);
+                            pml.setFocused(renamingRow);
+                        }
+                    }
+                }
+            }
 
             Component titleText = Component.literal("✦ ").withStyle(ChatFormatting.GOLD)
                     .append(this.title)

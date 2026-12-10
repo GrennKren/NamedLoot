@@ -38,15 +38,6 @@ public class WorldRenderEventHandler {
         LevelRenderEvents.COLLECT_SUBMITS.register(WorldRenderEventHandler::submitNameTags);
     }
 
-    /**
-     * Splits a label in two so water renders correctly around it (classic transparency):
-     *  - the glyphs go to the vanilla "texts" phase, drawn BEFORE water, so a label of an item that is under water
-     *    is still visible (water simply tints it);
-     *  - the background goes to the "afterTerrain" phase, drawn AFTER water. If it were drawn before water, its
-     *    depth write would make the water behind the label disappear.
-     * With improved transparency (OIT) both phases are the same oitTranslucent phase, so this is harmless there.
-     * See-through labels and labels without background use the plain vanilla submit.
-     */
     private static void submitText(LevelSubmitContext context, com.mojang.blaze3d.vertex.PoseStack matrices, float x, float y,
                                    FormattedCharSequence text, boolean dropShadow, Font.DisplayMode mode,
                                    int light, int color, int backgroundColor, int outlineColor) {
