@@ -227,7 +227,7 @@ public class ConditionSelectionListWidget extends ObjectSelectionList<ConditionS
             if (!this.isMouseOver(mouseX, mouseY)) {
                 return false;
             }
-            if (button == 0) {
+            if (button == com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT) {
                 for (Entry e : ConditionSelectionListWidget.this.children()) {
                     e.selected = (e == this);
                 }

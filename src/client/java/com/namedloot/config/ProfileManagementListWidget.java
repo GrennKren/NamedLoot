@@ -104,6 +104,14 @@ public class ProfileManagementListWidget extends ObjectSelectionList<ProfileMana
     }
 
     public void setListId(String id) { this.listId = id; }
+    public void setRenamingKey(String key) { this.renamingKey = key; }
+
+    public Entry renamingEntry() {
+        for (Entry e : this.children()) {
+            if (e.renaming) return e;
+        }
+        return null;
+    }
     public String getListId() { return listId; }
 
     public void setOptions(List<Option> options) {
@@ -401,7 +409,7 @@ public class ProfileManagementListWidget extends ObjectSelectionList<ProfileMana
             if (!this.isMouseOver(mouseX, mouseY)) {
                 return false;
             }
-            if (button == 0) {
+            if (button == com.mojang.blaze3d.platform.InputConstants.MOUSE_BUTTON_LEFT) {
                 // Mark this list as last-interacted (for arrow-key dispatch)
                 if (ProfileManagementListWidget.this.onInteract != null) {
                     ProfileManagementListWidget.this.onInteract.run();
