@@ -78,8 +78,10 @@ public class WorldRenderEventHandler {
             return;
         }
         boolean whole = "after".equals(LABEL_MODE) || ("auto".equals(LABEL_MODE) && !labelInWater);
-        if (mode == Font.DisplayMode.NORMAL && whole) {
-            // Label above water: glyphs and background both after water.
+        // See-through labels have no depth test, so drawing them after water keeps them crisp instead of tinted by the water.
+        boolean seeThroughAfterWater = mode == Font.DisplayMode.SEE_THROUGH && !"split".equals(LABEL_MODE);
+        if ((mode == Font.DisplayMode.NORMAL && whole) || seeThroughAfterWater) {
+            // Label above water (or see-through): glyphs and background both after water.
             context.submitNodeCollector().submitCustom(SubmitRenderPhases.AFTER_TERRAIN,
                     new TextFeatureRenderer.Submit(new Matrix4f(matrices.last().pose()), x, y, text, dropShadow, mode,
                             light, color, backgroundColor, outlineColor));
