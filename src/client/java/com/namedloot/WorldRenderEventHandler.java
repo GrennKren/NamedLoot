@@ -9,7 +9,9 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.renderer.feature.TextFeatureRenderer;
 import net.minecraft.util.FormattedCharSequence;
 import org.joml.Matrix4f;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.Style;
@@ -40,6 +42,30 @@ public class WorldRenderEventHandler {
      */
     private static final boolean USE_AFTER_TERRAIN_PHASE = !"texts".equals(System.getProperty("namedloot.submitPhase", "after_terrain"));
 
+    /**
+     * Classic transparency (26.2) draws "texts" BEFORE water. Water drawn later is tinted over / replaces anything
+     * behind the label, so a label that is ABOVE the water surface must be drawn entirely AFTER water
+     * (glyphs + background, depth-tested against it), like labels outside water. A label that is really INSIDE
+     * water keeps the split (glyphs before water so they stay visible, tinted).
+     *
+     * -Dnamedloot.labelMode=auto  (default) decide per label as above
+     * -Dnamedloot.labelMode=after always draw the whole label after water
+     * -Dnamedloot.labelMode=split always use the split (previous behaviour)
+     */
+    private static final String LABEL_MODE = System.getProperty("namedloot.labelMode", "auto");
+
+    /** Whether the label currently being submitted sits inside water (set per item in renderItemNameTag). */
+    private static boolean labelInWater = false;
+
+    private static boolean isLabelInWater(Minecraft client, double x, double y, double z) {
+        if (client.level == null) return false;
+        BlockPos pos = BlockPos.containing(x, y, z);
+        var fluid = client.level.getFluidState(pos);
+        if (!fluid.is(FluidTags.WATER)) return false;
+        // inside the water column only if below the actual water surface of this block
+        return y < pos.getY() + fluid.getHeight(client.level, pos);
+    }
+
     public static void registerEvents() {
         LevelRenderEvents.COLLECT_SUBMITS.register(WorldRenderEventHandler::submitNameTags);
     }
@@ -49,6 +75,14 @@ public class WorldRenderEventHandler {
                                    int light, int color, int backgroundColor, int outlineColor) {
         if (!USE_AFTER_TERRAIN_PHASE) {
             context.submitNodeCollector().submitText(matrices, x, y, text, dropShadow, mode, light, color, backgroundColor, outlineColor);
+            return;
+        }
+        boolean whole = "after".equals(LABEL_MODE) || ("auto".equals(LABEL_MODE) && !labelInWater);
+        if (mode == Font.DisplayMode.NORMAL && whole) {
+            // Label above water: glyphs and background both after water.
+            context.submitNodeCollector().submitCustom(SubmitRenderPhases.AFTER_TERRAIN,
+                    new TextFeatureRenderer.Submit(new Matrix4f(matrices.last().pose()), x, y, text, dropShadow, mode,
+                            light, color, backgroundColor, outlineColor));
             return;
         }
         if (mode == Font.DisplayMode.NORMAL && (backgroundColor >>> 24) != 0) {
@@ -160,6 +194,8 @@ public class WorldRenderEventHandler {
         }
         matrices.pushPose();
         Vec3 interpolatedPos = entity.getPosition(tickDelta);
+        labelInWater = isLabelInWater(client, interpolatedPos.x,
+                interpolatedPos.y + entity.getBbHeight() + config.verticalOffset, interpolatedPos.z);
         Vec3 cameraPos = client.gameRenderer.mainCamera().position();
         matrices.translate(interpolatedPos.x - cameraPos.x, interpolatedPos.y - cameraPos.y + entity.getBbHeight() + config.verticalOffset, interpolatedPos.z - cameraPos.z);
         float cameraYaw = client.gameRenderer.mainCamera().yRot();
